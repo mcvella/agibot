@@ -27,6 +27,8 @@ The X2's motion controller only takes each kind of command in certain modes:
 | `HEAD_ONLY`              | Head control (X2 Ultra models) | `x2-head` |
 | `UPPERBODY_REMOTE_SPLIT` | Head, arms and hands under external control | `x2-left-arm`, `x2-right-arm`, grippers |
 
+To get a robot hanging limp in its stand up, go `PASSIVE_DEFAULT` → `JOINT_DEFAULT` (the legs stiffen) → `STAND_DEFAULT` (the robot balances; let the feet take its weight). On the remote that is LT+A, then RT+A. The robot refuses `STAND_DEFAULT` straight from `PASSIVE_DEFAULT`, and refuses `JOINT_DEFAULT` and `STAND_DEFAULT` from `DAMPING_DEFAULT`, so from damping go back to `PASSIVE_DEFAULT` first. `START_UP` (dpad up+Y) only gets the robot up from the floor.
+
 Components fail with a message naming the mode they need, unless they have `auto_mode: true`, in which
 case they switch the robot themselves. Switching modes moves the robot, so make sure it is standing
 safely (or on its stand) before you switch.
