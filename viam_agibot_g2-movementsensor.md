@@ -1,21 +1,29 @@
 # Model viam:agibot:g2-movementsensor
 
-Viam `movement_sensor` from a G2 IMU (`Imu.get_latest_imu`), plus a linear velocity from one of:
+Viam `movement_sensor` from a G2 IMU (`Imu.get_latest_imu`), plus a linear velocity. SLAM (such as nav-stack) needs
+the linear velocity to see the robot move forward: the IMU alone only gives turns. `linear_velocity` picks it:
 
-- `commanded_velocity` (the default): the velocity this module's `g2-base` last sent to the chassis
-  (`Pnc.move_chassis`). The GDK reports no wheel speeds, so this is the only forward speed available without
-  AgiBot's SLAM. SLAM (such as nav-stack) needs it to see the robot move forward: the IMU alone only gives turns.
-- `odometry`: the chassis odometry from AgiBot's SLAM (`Slam.get_odom_info`), which also gives pose. Needs
-  AgiBot's SLAM running: otherwise every call logs `Slam odom is null` and returns nothing. Turning it on turns
-  `commanded_velocity` off.
+- `tf` (the default): AgiBot's chassis odometry, the `odom` frame in the GDK's TF tree (`TF.lookup_transform`).
+  It is published even when AgiBot's SLAM is off. The velocity is the change in the robot's pose over the last
+  0.2 s. When the frame is missing, more than 1 s old or jumps (it resets now and then), the sensor uses the
+  commanded velocity instead and logs a warning; `get_readings` says which in `linear_velocity_source`.
+- `commanded`: the velocity this module's `g2-base` last sent to the chassis (`Pnc.move_chassis`). It is what was
+  asked for, not a measurement: it leads the chassis while it speeds up or slows down, and it is zero during
+  `move_straight`, `spin` and other moves that AgiBot's navigation (`Pnc` tasks) runs. A velocity the base hasn't
+  re-sent for 1 s reads as zero. It only knows about the base in the same module, so configure a
+  `viam:agibot:g2-base` too.
+- `none`: no linear velocity.
+
+`odometry: true` takes pose and velocity from AgiBot's SLAM (`Slam.get_odom_info`) instead. It needs AgiBot's SLAM
+running: otherwise every call logs `Slam odom is null` and returns nothing.
 
 | Method                    | Source |
 |---------------------------|--------|
-| `get_linear_velocity`     | Commanded velocity, or odometry with `odometry` (m/s) |
+| `get_linear_velocity`     | `linear_velocity`, or AgiBot's SLAM with `odometry` (m/s) |
 | `get_angular_velocity`    | IMU (deg/s) |
 | `get_linear_acceleration` | IMU (m/s², with gravity) |
-| `get_orientation`         | Odometry pose (only with `odometry`) |
-| `get_position`            | Not supported: odometry is local, not GPS. `get_readings` has `position_meters`. |
+| `get_orientation`         | AgiBot's SLAM pose (only with `odometry`) |
+| `get_position`            | Not supported: odometry is local, not GPS. With `odometry`, `get_readings` has `position_meters`. |
 
 Linear velocity follows Viam's convention, the same as `Base.set_velocity`: y forward, x right. With nav-stack,
 keep its default `velocity_convention` of `viam`.
@@ -25,11 +33,6 @@ mounted upside down (z down), so for `imu: chassis` the sensor also turns its re
 (x right, y forward, z up, so a counterclockwise turn is positive). Only its z axis was checked on a robot; x and
 y are taken as front-right-down. The `front` and `back` IMUs are z up and tilted about 10°, like the lidars, and
 keep their own axes.
-
-The commanded velocity is what was asked for, not a measurement: it leads the chassis while it speeds up or slows
-down, and it is zero during `move_straight`, `spin` and other moves that AgiBot's navigation (`Pnc` tasks) runs.
-A velocity the base hasn't re-sent for 1 s reads as zero. It only knows about the base in the same module, so
-configure a `viam:agibot:g2-base` too.
 
 With `odometry`, `get_readings` also reports the odometry's stationary and slipping flags and localization confidence
 and state when the GDK provides them.
@@ -42,16 +45,17 @@ and state when the GDK provides them.
 }
 ```
 
-| Name                 | Type   | Inclusion | Description |
-|----------------------|--------|-----------|-------------|
-| `imu`                | string | Optional  | `chassis` (default), `front` or `back`. Older GDKs also have `chest`. |
-| `timeout_ms`         | float  | Optional  | How long to wait for IMU data (default `1000`). |
-| `commanded_velocity` | bool   | Optional  | Report the velocity the `g2-base` sends the chassis as linear velocity (default `true`, `false` with `odometry`). `false` leaves only the IMU. |
-| `odometry`           | bool   | Optional  | Use AgiBot's SLAM for pose and velocity (default `false`). Needs the robot's SLAM running. |
+| Name              | Type   | Inclusion | Description |
+|-------------------|--------|-----------|-------------|
+| `imu`             | string | Optional  | `chassis` (default), `front` or `back`. Older GDKs also have `chest`. |
+| `timeout_ms`      | float  | Optional  | How long to wait for IMU data (default `1000`). |
+| `linear_velocity` | string | Optional  | `tf` (default), `commanded` or `none`; see above. Leave out with `odometry`. |
+| `odometry`        | bool   | Optional  | Use AgiBot's SLAM for pose and velocity (default `false`). Needs the robot's SLAM running. |
 
 ## DoCommand
 
-| Command | Description |
-|---------|-------------|
-| `odom`  | The raw odometry message (only with `odometry`). |
-| `imu`   | The raw IMU message, in the IMU's own axes and units. `"imu": "front"` (or `back`, `chassis`) reads another IMU. |
+| Command   | Description |
+|-----------|-------------|
+| `tf_odom` | AgiBot's chassis odometry from the TF tree: pose (`x_m`, `y_m`, `yaw_deg`), velocity in the robot's frame (`forward_mps`, `left_mps`, `yaw_rate_deg_per_sec`) and `age_s`. |
+| `odom`    | The raw message from AgiBot's SLAM (only with `odometry`). |
+| `imu`     | The raw IMU message, in the IMU's own axes and units. `"imu": "front"` (or `back`, `chassis`) reads another IMU. |

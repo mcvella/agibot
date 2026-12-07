@@ -1,7 +1,9 @@
 """An in-memory stand-in for ``agibot_gdk``, shaped like the GDK's documented Python API."""
 
 import enum
+import math
 import struct
+import time
 from types import SimpleNamespace
 
 ARM_L = [f"idx2{i}_arm_l_joint{i}" for i in range(1, 8)]
@@ -80,6 +82,10 @@ class World:
         self.images = {}
         self.cloud = None
         self.odom = None
+        # AgiBot's chassis odometry in the TF tree: t (s) -> (x, y, yaw) of base_link in odom.
+        # None: no odom frame. tf_lag_s: how old its latest transform is.
+        self.odom_path = None
+        self.tf_lag_s = 0.0
         self.pnc_requests = []
         self.twists = []
         self.ignored_twists = []
@@ -282,6 +288,31 @@ class Pnc:
         t = WORLD.task
         held = t["task_id"] == WORLD.control_task_id and t["state"] == 2
         (WORLD.twists if held else WORLD.ignored_twists).append((twist.linear.x, twist.linear.y, twist.angular.z))
+
+
+class TF:
+    """The GDK's TF tree, with only AgiBot's odom frame."""
+
+    def _at(self, target_frame, source_frame, time_ns):
+        # Like G2-Genie: lookup_transform("odom", "base_link") gives odom's pose in base_link (the
+        # stored base_link -> odom transform), the inverse of base_link's pose in odom.
+        assert (target_frame, source_frame) == ("odom", "base_link")
+        if WORLD.odom_path is None:
+            raise RuntimeError("frame odom does not exist")
+        x, y, yaw = WORLD.odom_path(time_ns / 1e9)
+        c, s = math.cos(yaw), math.sin(yaw)
+        ix, iy, iyaw = -(c * x + s * y), s * x - c * y, -yaw
+        return SimpleNamespace(
+            translation=SimpleNamespace(x=ix, y=iy, z=0.0),
+            rotation=SimpleNamespace(x=0.0, y=0.0, z=math.sin(iyaw / 2), w=math.cos(iyaw / 2)),
+        )
+
+    def lookup_transform_latest(self, target_frame, source_frame, return_timestamp=False):
+        stamp = time.time_ns() - int(WORLD.tf_lag_s * 1e9)
+        return self._at(target_frame, source_frame, stamp), (stamp if return_timestamp else None)
+
+    def lookup_transform(self, target_frame, source_frame, time_ns):
+        return self._at(target_frame, source_frame, time_ns)
 
 
 class Map:

@@ -489,7 +489,7 @@ async def test_movement_sensor(fake):
 
 
 async def test_movement_sensor_without_slam(fake):
-    # The default: no AgiBot SLAM, linear velocity from the base's commands.
+    # The default without AgiBot's SLAM or an odom frame: the base's commanded velocity.
     fake.odom = _odom(1.0, 2.0, 0.0)
     s = make(movement_sensor.G2MovementSensor)
     props = await s.get_properties()
@@ -499,6 +499,68 @@ async def test_movement_sensor_without_slam(fake):
     r = await s.get_readings()
     assert "position_meters" not in r and "angular_velocity" in r
     assert r["linear_velocity"].y == 0.0
+    assert r["linear_velocity_source"] == "commanded"
+
+
+def _straight(forward, left, yaw):
+    """An odom path: driving at a fixed heading with a robot-frame velocity."""
+    vx = forward * math.cos(yaw) - left * math.sin(yaw)
+    vy = forward * math.sin(yaw) + left * math.cos(yaw)
+    return lambda t: (1.0 + vx * t, 2.0 + vy * t, yaw)
+
+
+async def test_movement_sensor_tf_odometry(fake):
+    # Facing odom's +y, driving 0.3 m/s forward and 0.1 m/s to the left: Viam's convention
+    # has forward on y and right on x, whichever way the robot faces in odom.
+    fake.odom_path = _straight(0.3, 0.1, math.radians(90))
+    base._record_twist(0.05, 0.0, 0.0)  # Ignored: the odometry is measured.
+    s = make(movement_sensor.G2MovementSensor)
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == pytest.approx((-0.1, 0.3, 0.0), abs=1e-6)
+    r = await s.get_readings()
+    assert r["linear_velocity_source"] == "tf"
+    assert r["linear_velocity"].y == pytest.approx(0.3, abs=1e-6)
+    # Spinning in place: no linear velocity, and the DoCommand shows the turn.
+    fake.odom_path = lambda t: (1.0, 2.0, 0.5 * t)
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y) == pytest.approx((0.0, 0.0), abs=1e-6)
+    odom = await s.do_command({"command": "tf_odom"})
+    assert odom["yaw_rate_deg_per_sec"] == pytest.approx(math.degrees(0.5), abs=1e-3)
+    assert odom["x_m"] == pytest.approx(1.0) and odom["age_s"] < 1.0
+
+
+def test_robot_in_odom_inverts_the_stored_transform():
+    from types import SimpleNamespace as N
+
+    def transform(x, y, yaw_deg):
+        h = math.radians(yaw_deg) / 2
+        return N(translation=N(x=x, y=y, z=0.0), rotation=N(x=0.0, y=0.0, z=math.sin(h), w=math.cos(h)))
+
+    # G2-Genie after a 9.8 deg counterclockwise turn in place: the stored transform read -9.8 deg.
+    x, y, yaw = movement_sensor._robot_in_odom(transform(0.0, 0.0, -9.8))
+    assert (x, y, math.degrees(yaw)) == pytest.approx((0.0, 0.0, 9.8))
+    # At (1, 2) facing odom's +y: odom's origin is 2 m behind the robot and 1 m to its left.
+    x, y, yaw = movement_sensor._robot_in_odom(transform(-2.0, 1.0, -90.0))
+    assert (x, y, math.degrees(yaw)) == pytest.approx((1.0, 2.0, 90.0))
+
+
+async def test_movement_sensor_tf_odometry_falls_back(fake):
+    base._record_twist(0.25, 0.0, 0.0)
+    s = make(movement_sensor.G2MovementSensor)
+    # Missing, stale, or reset (a jump): the commanded velocity instead.
+    fake.odom_path = None
+    r = await s.get_readings()
+    assert r["linear_velocity_source"] == "commanded" and r["linear_velocity"].y == pytest.approx(0.25)
+    fake.odom_path = _straight(0.3, 0.0, 0.0)
+    fake.tf_lag_s = 2.0
+    assert (await s.get_readings())["linear_velocity_source"] == "commanded"
+    fake.tf_lag_s = 0.0
+    assert (await s.get_readings())["linear_velocity_source"] == "tf"
+    start = time.time()
+    fake.odom_path = lambda t: (0.0, 0.0, 0.0) if t < start - 0.1 else (5.0, 0.0, 0.0)
+    assert (await s.get_readings())["linear_velocity_source"] == "commanded"
+    with pytest.raises(RuntimeError, match="reset"):
+        await s.do_command({"command": "tf_odom"})
 
 
 async def test_movement_sensor_chassis_imu_axes(fake):
@@ -520,20 +582,22 @@ async def test_movement_sensor_chassis_imu_axes(fake):
 
 
 async def test_movement_sensor_imu_only(fake):
-    s = make(movement_sensor.G2MovementSensor, commanded_velocity=False)
+    fake.odom_path = _straight(0.3, 0.0, 0.0)
+    s = make(movement_sensor.G2MovementSensor, linear_velocity="none")
     assert not (await s.get_properties()).linear_velocity_supported
-    with pytest.raises(NotImplementedError, match="commanded_velocity"):
+    with pytest.raises(NotImplementedError, match="none"):
         await s.get_linear_velocity()
     r = await s.get_readings()
     assert "linear_velocity" not in r and "angular_velocity" in r
 
 
-async def test_movement_sensor_odometry_turns_commanded_off(fake):
+async def test_movement_sensor_slam_odometry_wins(fake):
     fake.odom = _odom()
+    fake.odom_path = _straight(0.3, 0.0, 0.0)
     base._record_twist(0.4, 0.0, 0.0)
     s = make(movement_sensor.G2MovementSensor, odometry=True)
-    assert not s.commanded_velocity
     assert (await s.get_linear_velocity()).y == pytest.approx(0.5)
+    assert "linear_velocity_source" not in await s.get_readings()
 
 
 async def test_movement_sensor_commanded_velocity(fake, monkeypatch):
@@ -541,7 +605,8 @@ async def test_movement_sensor_commanded_velocity(fake, monkeypatch):
 
     b = make(base.G2Base)
     b.velocity_period_s = 0.01
-    s = make(movement_sensor.G2MovementSensor)
+    fake.odom_path = _straight(0.5, 0.0, 0.0)  # Ignored: linear_velocity is commanded.
+    s = make(movement_sensor.G2MovementSensor, linear_velocity="commanded")
     props = await s.get_properties()
     assert props.linear_velocity_supported and props.angular_velocity_supported
     assert not props.orientation_supported and not props.position_supported
@@ -580,10 +645,10 @@ async def test_movement_sensor_commanded_velocity_without_imu(fake, monkeypatch)
 
 
 def test_movement_sensor_config():
-    with pytest.raises(ValueError, match="only one"):
-        movement_sensor.G2MovementSensor.validate_config(cfg(odometry=True, commanded_velocity=True))
-    with pytest.raises(ValueError, match="commanded_velocity must be"):
-        movement_sensor.G2MovementSensor.validate_config(cfg(commanded_velocity="yes"))
+    with pytest.raises(ValueError, match="leave out linear_velocity"):
+        movement_sensor.G2MovementSensor.validate_config(cfg(odometry=True, linear_velocity="tf"))
+    with pytest.raises(ValueError, match="linear_velocity must be one of"):
+        movement_sensor.G2MovementSensor.validate_config(cfg(linear_velocity="wheels"))
 
 
 async def test_power_sensor(fake):

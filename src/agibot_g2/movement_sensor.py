@@ -1,17 +1,21 @@
 """Movement sensor model for the G2: an IMU, plus a linear velocity.
 
-The IMU only measures turn rate and acceleration. Linear velocity comes from one of:
+The IMU only measures turn rate and acceleration. ``linear_velocity`` picks the linear velocity:
 
-* ``commanded_velocity`` (the default): the twist this module's ``g2-base`` last sent to the
-  chassis. The GDK reports no wheel states, so this is the only forward speed available
-  without AgiBot's SLAM.
-* ``odometry``: AgiBot's SLAM (``Slam.get_odom_info``), which also gives pose. It logs
-  "Slam odom is null" on every call when AgiBot's SLAM isn't running, so it is off by default.
+* ``tf`` (the default): AgiBot's chassis odometry, the ``odom`` frame in the GDK's TF tree. It is
+  published even when AgiBot's SLAM is off. When it is missing, stale or jumps (a reset), the
+  sensor falls back to the commanded velocity.
+* ``commanded``: the twist this module's ``g2-base`` last sent to the chassis.
+* ``none``: no linear velocity.
+
+``odometry: true`` takes pose and velocity from AgiBot's SLAM (``Slam.get_odom_info``) instead. It
+logs "Slam odom is null" on every call when AgiBot's SLAM isn't running, so it is off by default.
 
 Linear velocity uses Viam's convention, as ``Base.set_velocity`` does: y forward, x right.
 """
 
 import math
+import time
 from typing import Any, ClassVar, Dict, Mapping, Optional, Tuple
 
 from typing_extensions import Self
@@ -22,7 +26,7 @@ from viam.resource.base import ResourceBase
 from viam.resource.easy_resource import EasyResource
 from viam.utils import SensorReading, ValueTypes, struct_to_dict
 
-from . import base, gdk
+from . import base, gdk, navigation
 from .kinematics import quat_to_ov
 
 IMUS: Dict[str, str] = {
@@ -56,6 +60,60 @@ def _viam_velocity(forward: float, left: float, up: float = 0.0) -> Vector3:
 
 STANDARD_GRAVITY = 9.80665
 
+LINEAR_VELOCITY_SOURCES = ("tf", "commanded", "none")
+# The robot's pose in AgiBot's odometry is base_link in the TF tree's odom frame.
+ODOM_FRAME, BASE_FRAME = "odom", "base_link"
+# Linear velocity is the change in that pose over this window.
+TF_WINDOW_S = 0.2
+# An odom frame older than this has stopped updating.
+TF_MAX_AGE_S = 1.0
+# Faster than this is the odometry being reset, not the robot moving.
+TF_MAX_SPEED_MPS = 2.0
+
+
+def _planar(transform: Any) -> Tuple[float, float, float]:
+    """x, y (m) and yaw (rad) of a GDK Transform."""
+    t = gdk.get(transform, "translation")
+    return float(gdk.get(t, "x", 0.0)), float(gdk.get(t, "y", 0.0)), navigation.quat_yaw(gdk.get(transform, "rotation"))
+
+
+def _robot_in_odom(transform: Any) -> Tuple[float, float, float]:
+    """The robot's x, y and yaw in odom, from what ``TF.lookup_transform("odom", "base_link")`` returns.
+
+    On G2-Genie that is the odom frame's pose in base_link, the transform the TF tree stores
+    (base_link is odom's parent there), not its inverse as the GDK docs describe: a
+    counterclockwise turn of the robot turns it clockwise. So invert it.
+    """
+    tx, ty, yaw = _planar(transform)
+    c, s = math.cos(yaw), math.sin(yaw)
+    return -(c * tx + s * ty), s * tx - c * ty, -yaw
+
+
+def tf_odometry() -> Dict[str, float]:
+    """The robot's pose in AgiBot's odom frame, and its velocity over the last ``TF_WINDOW_S``.
+
+    Velocity is in the robot's frame (forward and left in m/s, yaw rate in rad/s). Blocks: run it
+    in a worker thread. Raises if the frame is missing, stale or jumped.
+    """
+    tf = gdk.interface("TF")
+    now, stamp = tf.lookup_transform_latest(ODOM_FRAME, BASE_FRAME, True)
+    stamp = int(stamp)
+    age_s = (time.time_ns() - stamp) / 1e9
+    if age_s > TF_MAX_AGE_S:
+        raise RuntimeError(f"the odom frame is {age_s:.1f} s old")
+    before = tf.lookup_transform(ODOM_FRAME, BASE_FRAME, stamp - int(TF_WINDOW_S * 1e9))
+    x0, y0, yaw0 = _robot_in_odom(before)
+    x1, y1, yaw1 = _robot_in_odom(now)
+    turn = math.atan2(math.sin(yaw1 - yaw0), math.cos(yaw1 - yaw0))
+    heading = yaw0 + turn / 2
+    dx, dy = x1 - x0, y1 - y0
+    forward = (math.cos(heading) * dx + math.sin(heading) * dy) / TF_WINDOW_S
+    left = (-math.sin(heading) * dx + math.cos(heading) * dy) / TF_WINDOW_S
+    speed = math.hypot(forward, left)
+    if speed > TF_MAX_SPEED_MPS:
+        raise RuntimeError(f"the odom frame jumped ({speed:.1f} m/s), so it was probably reset")
+    return {"x": x1, "y": y1, "yaw": yaw1, "timestamp_ns": stamp, "forward": forward, "left": left, "yaw_rate": turn / TF_WINDOW_S}
+
 
 def _chassis_imu_to_viam(x: float, y: float, z: float) -> Tuple[float, float, float]:
     """A chassis IMU vector in Viam's base axes: x right, y forward, z up.
@@ -75,7 +133,9 @@ class G2MovementSensor(MovementSensor, EasyResource):
         self.imu = "chassis"
         self.timeout_ms = 1000.0
         self.odometry = False
-        self.commanded_velocity = False
+        self.linear_velocity = "tf"
+        # The linear velocity source last used, to log when tf falls back to commanded and back.
+        self._velocity_source: Optional[str] = None
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
@@ -89,11 +149,13 @@ class G2MovementSensor(MovementSensor, EasyResource):
         imu = attrs.get("imu", "chassis")
         if imu not in IMUS:
             raise ValueError(f"imu must be one of {sorted(IMUS)}, got {imu!r}")
-        for key in ("odometry", "commanded_velocity"):
-            if not isinstance(attrs.get(key, False), bool):
-                raise ValueError(f"{key} must be true or false")
-        if attrs.get("odometry") and attrs.get("commanded_velocity"):
-            raise ValueError("odometry and commanded_velocity both give linear velocity; set only one")
+        if not isinstance(attrs.get("odometry", False), bool):
+            raise ValueError("odometry must be true or false")
+        source = attrs.get("linear_velocity")
+        if source is not None and source not in LINEAR_VELOCITY_SOURCES:
+            raise ValueError(f"linear_velocity must be one of {list(LINEAR_VELOCITY_SOURCES)}, got {source!r}")
+        if attrs.get("odometry") and source is not None:
+            raise ValueError("odometry gives the linear velocity; leave out linear_velocity")
         return [], []
 
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]):
@@ -101,8 +163,9 @@ class G2MovementSensor(MovementSensor, EasyResource):
         self.imu = str(attrs.get("imu", "chassis"))
         self.timeout_ms = float(attrs.get("timeout_ms", 1000.0))
         self.odometry = bool(attrs.get("odometry", False))
-        # On unless odometry gives the linear velocity: without one, SLAM never sees the robot move forward.
-        self.commanded_velocity = bool(attrs.get("commanded_velocity", not self.odometry))
+        # Without a linear velocity, SLAM never sees the robot move forward.
+        self.linear_velocity = str(attrs.get("linear_velocity", "tf"))
+        self._velocity_source = None
 
     async def _odom(self) -> Any:
         if not self.odometry:
@@ -130,16 +193,35 @@ class G2MovementSensor(MovementSensor, EasyResource):
         vx, vy, _ = base.commanded_twist()
         return _viam_velocity(vx, vy)
 
+    def _using(self, source: str, why: Optional[Exception] = None) -> None:
+        """Log when the tf source falls back to the commanded velocity, and when it comes back."""
+        if source == self._velocity_source:
+            return
+        if why is not None:
+            self.logger.warning("no odometry from the GDK's odom frame (%s); using the base's commanded velocity", why)
+        elif self._velocity_source is not None:
+            self.logger.info("linear velocity is from the GDK's odom frame again")
+        self._velocity_source = source
+
+    async def _linear_velocity(self) -> Tuple[Vector3, str]:
+        """The linear velocity and where it came from: tf or commanded."""
+        if self.linear_velocity == "tf":
+            try:
+                odom = await gdk.run(tf_odometry)
+            except Exception as e:  # noqa: BLE001 - fall back to the commanded velocity
+                self._using("commanded", e)
+            else:
+                self._using("tf")
+                return _viam_velocity(odom["forward"], odom["left"]), "tf"
+        return self._commanded(), "commanded"
+
     async def get_linear_velocity(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> Vector3:
-        if self.commanded_velocity:
-            return self._commanded()
-        if not self.odometry:
-            raise NotImplementedError(
-                'the IMU measures no linear velocity; set "commanded_velocity": true (what the base sends) '
-                'or "odometry": true (AgiBot\'s SLAM)'
-            )
-        twist = _unwrap(gdk.get(await self._odom(), "twist"), "twist")
-        return _viam_velocity(*_xyz(gdk.get(twist, "linear")))
+        if self.odometry:
+            twist = _unwrap(gdk.get(await self._odom(), "twist"), "twist")
+            return _viam_velocity(*_xyz(gdk.get(twist, "linear")))
+        if self.linear_velocity == "none":
+            raise NotImplementedError('the IMU measures no linear velocity, and linear_velocity is "none"')
+        return (await self._linear_velocity())[0]
 
     async def get_angular_velocity(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> Vector3:
         x, y, z = _xyz(gdk.get(await self._imu(), "angular_velocity"))
@@ -168,7 +250,7 @@ class G2MovementSensor(MovementSensor, EasyResource):
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
     ) -> MovementSensor.Properties:
         return MovementSensor.Properties(
-            linear_velocity_supported=self.odometry or self.commanded_velocity,
+            linear_velocity_supported=self.odometry or self.linear_velocity != "none",
             angular_velocity_supported=True,
             orientation_supported=self.odometry,
             position_supported=False,
@@ -207,8 +289,8 @@ class G2MovementSensor(MovementSensor, EasyResource):
                 value = gdk.get(odom, key)
                 if isinstance(value, (bool, int, float, str)):
                     readings[name] = value
-        elif self.commanded_velocity:
-            readings["linear_velocity"] = self._commanded()
+        elif self.linear_velocity != "none":
+            readings["linear_velocity"], readings["linear_velocity_source"] = await self._linear_velocity()
         try:
             readings["angular_velocity"] = await self.get_angular_velocity()
             readings["linear_acceleration"] = await self.get_linear_acceleration()
@@ -225,4 +307,16 @@ class G2MovementSensor(MovementSensor, EasyResource):
         if cmd == "imu":
             # The raw message, in the IMU's own axes and units. "imu" reads another of the G2's IMUs.
             return {"imu": gdk.to_plain(await self._imu(str(command.get("imu") or self.imu)))}
-        raise NotImplementedError(f"unknown command {cmd!r}; supported: odom, imu")
+        if cmd == "tf_odom":
+            # AgiBot's chassis odometry from the TF tree, in the robot's frame (x forward, y left).
+            odom = await gdk.run(tf_odometry)
+            return {
+                "x_m": odom["x"],
+                "y_m": odom["y"],
+                "yaw_deg": math.degrees(odom["yaw"]),
+                "forward_mps": odom["forward"],
+                "left_mps": odom["left"],
+                "yaw_rate_deg_per_sec": math.degrees(odom["yaw_rate"]),
+                "age_s": (time.time_ns() - odom["timestamp_ns"]) / 1e9,
+            }
+        raise NotImplementedError(f"unknown command {cmd!r}; supported: odom, imu, tf_odom")

@@ -31,6 +31,7 @@ _INIT_WAIT = {
     "Slam": 1.0,
     "Pnc": 1.0,
     "Map": 1.0,
+    "TF": 2.0,
 }
 
 _lock = threading.Lock()
