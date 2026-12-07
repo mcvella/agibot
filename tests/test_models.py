@@ -465,8 +465,9 @@ def _odom(x=0.0, y=0.0, yaw=0.0):
     q = N(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))
     return N(
         pose=N(pose=N(position=N(x=x, y=y, z=0.0), orientation=q)),
-        twist=N(twist=N(linear=N(x=0.5, y=0.0, z=0.0), angular=N(x=0.0, y=0.0, z=0.1))),
+        twist=N(twist=N(linear=N(x=0.5, y=0.2, z=0.0), angular=N(x=0.0, y=0.0, z=0.1))),
         is_stationary=False,
+        is_sliping=True,
         loc_confidence=90,
     )
 
@@ -476,22 +477,95 @@ async def test_movement_sensor(fake):
     s = make(movement_sensor.G2MovementSensor, odometry=True)
     o = await s.get_orientation()
     assert (o.o_z, o.theta) == pytest.approx((1.0, 45.0))
-    assert (await s.get_linear_velocity()).x == 0.5
+    # The odometry's x forward, y left becomes Viam's y forward, x right.
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == pytest.approx((-0.2, 0.5, 0.0))
     assert (await s.get_angular_velocity()).z == pytest.approx(math.degrees(1.0))
     r = await s.get_readings()
     assert r["position_meters"] == {"x": 1.0, "y": 2.0, "z": 0.0}
+    assert r["linear_velocity"].y == pytest.approx(0.5)
     assert r["loc_confidence"] == 90
+    assert r["is_slipping"] is True
 
 
 async def test_movement_sensor_without_slam(fake):
+    # The default: no AgiBot SLAM, linear velocity from the base's commands.
     fake.odom = _odom(1.0, 2.0, 0.0)
     s = make(movement_sensor.G2MovementSensor)
     props = await s.get_properties()
-    assert not props.orientation_supported and not props.linear_velocity_supported
+    assert not props.orientation_supported and props.linear_velocity_supported
     with pytest.raises(NotImplementedError):
         await s.get_orientation()
     r = await s.get_readings()
     assert "position_meters" not in r and "angular_velocity" in r
+    assert r["linear_velocity"].y == 0.0
+
+
+async def test_movement_sensor_imu_only(fake):
+    s = make(movement_sensor.G2MovementSensor, commanded_velocity=False)
+    assert not (await s.get_properties()).linear_velocity_supported
+    with pytest.raises(NotImplementedError, match="commanded_velocity"):
+        await s.get_linear_velocity()
+    r = await s.get_readings()
+    assert "linear_velocity" not in r and "angular_velocity" in r
+
+
+async def test_movement_sensor_odometry_turns_commanded_off(fake):
+    fake.odom = _odom()
+    base._record_twist(0.4, 0.0, 0.0)
+    s = make(movement_sensor.G2MovementSensor, odometry=True)
+    assert not s.commanded_velocity
+    assert (await s.get_linear_velocity()).y == pytest.approx(0.5)
+
+
+async def test_movement_sensor_commanded_velocity(fake, monkeypatch):
+    from viam.components.base import Vector3
+
+    b = make(base.G2Base)
+    b.velocity_period_s = 0.01
+    s = make(movement_sensor.G2MovementSensor)
+    props = await s.get_properties()
+    assert props.linear_velocity_supported and props.angular_velocity_supported
+    assert not props.orientation_supported and not props.position_supported
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == (0.0, 0.0, 0.0)
+    # Viam's convention both ways: set_velocity 300 mm/s forward (y), 100 mm/s right (x)
+    # reads back as 0.3 m/s on y and 0.1 m/s on x.
+    await b.set_velocity(Vector3(x=100, y=300, z=0), Vector3(x=0, y=0, z=30))
+    await asyncio.sleep(0.03)
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == pytest.approx((0.1, 0.3, 0.0))
+    r = await s.get_readings()
+    assert r["linear_velocity"].y == pytest.approx(0.3)
+    # Turn rate is still the IMU's measurement, not the command.
+    assert r["angular_velocity"].z == pytest.approx(math.degrees(1.0))
+    await b.stop()
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y) == (0.0, 0.0)
+    # A twist nobody has re-sent for a while is no longer driving the chassis.
+    base._record_twist(0.4, 0.0, 0.0)
+    assert (await s.get_linear_velocity()).y == pytest.approx(0.4)
+    monkeypatch.setattr(base, "_sent_at", base._sent_at - base.TWIST_MAX_AGE_S - 0.1)
+    assert (await s.get_linear_velocity()).y == 0.0
+
+
+async def test_movement_sensor_commanded_velocity_without_imu(fake, monkeypatch):
+    def no_imu(self, imu_type, timeout):
+        return None
+
+    monkeypatch.setattr(fake_gdk.Imu, "get_latest_imu", no_imu)
+    base._record_twist(0.25, 0.0, 0.0)
+    s = make(movement_sensor.G2MovementSensor, timeout_ms=1)
+    r = await s.get_readings()
+    assert r["linear_velocity"].y == pytest.approx(0.25)
+    assert "imu_error" in r
+
+
+def test_movement_sensor_config():
+    with pytest.raises(ValueError, match="only one"):
+        movement_sensor.G2MovementSensor.validate_config(cfg(odometry=True, commanded_velocity=True))
+    with pytest.raises(ValueError, match="commanded_velocity must be"):
+        movement_sensor.G2MovementSensor.validate_config(cfg(commanded_velocity="yes"))
 
 
 async def test_power_sensor(fake):

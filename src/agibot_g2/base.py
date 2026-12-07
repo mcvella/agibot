@@ -9,7 +9,8 @@ driving at the last twist it received, so a stop must be the last twist that lan
 
 import asyncio
 import math
-from typing import Any, ClassVar, Dict, Mapping, Optional
+import time
+from typing import Any, ClassVar, Dict, Mapping, Optional, Tuple
 
 from typing_extensions import Self
 from viam.components.base import Base, Vector3
@@ -34,6 +35,35 @@ DEFAULT_VELOCITY_RATE_HZ = 50.0
 STOP_REPEATS = 5
 # How long to wait for request_chassis_control's task to show up in the task state.
 CONTROL_WAIT_S = 0.5
+# The velocity loop re-sends the twist every period, so a twist older than this is no longer
+# driving the chassis: commanded_twist reports zero.
+TWIST_MAX_AGE_S = 1.0
+
+# The twist this process last sent with Pnc.move_chassis and when (time.monotonic()).
+# There is one chassis, so it is shared by every G2Base; the movement sensor reads it.
+_sent_twist: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+_sent_at = 0.0
+
+
+def commanded_twist() -> Tuple[float, float, float]:
+    """The twist last sent to the chassis: (vx, vy) m/s with x forward and y left, wz rad/s.
+
+    Zero if nothing was sent in the last ``TWIST_MAX_AGE_S``. It is what was asked for, so it
+    leads the chassis while it speeds up or slows down, and misses moves run by ``Pnc`` tasks.
+    """
+    if time.monotonic() - _sent_at > TWIST_MAX_AGE_S:
+        return (0.0, 0.0, 0.0)
+    return _sent_twist
+
+
+def _record_twist(vx: float, vy: float, wz: float) -> None:
+    global _sent_twist, _sent_at
+    _sent_twist, _sent_at = (float(vx), float(vy), float(wz)), time.monotonic()
+
+
+def reset_for_tests() -> None:
+    global _sent_twist, _sent_at
+    _sent_twist, _sent_at = (0.0, 0.0, 0.0), 0.0
 
 
 def make_twist(vx: float, vy: float, wz: float) -> Any:
@@ -93,6 +123,7 @@ class G2Base(Base, EasyResource):
         # runs, and a stale twist landing after a stop would keep the chassis driving.
         async with self._twist_lock:
             await gdk.run(lambda: gdk.interface("Pnc").move_chassis(make_twist(vx, vy, wz)))
+            _record_twist(vx, vy, wz)
 
     async def _velocity_loop(self) -> None:
         me = asyncio.current_task()
