@@ -221,11 +221,18 @@ class Lidar:
 
 class Imu:
     def get_latest_imu(self, imu_type, timeout):
+        # Level and turning counterclockwise at 1 rad/s, acceleration in g as on G2-Genie. Like
+        # its chassis IMU, kImuChassis is mounted z-down (front-right-down); the others z-up.
+        if imu_type == ImuType.kImuChassis:
+            return SimpleNamespace(
+                timestamp_ns=1,
+                angular_velocity=SimpleNamespace(x=0.0, y=0.0, z=-1.0),
+                linear_acceleration=SimpleNamespace(x=0.0, y=0.0, z=-1.0),
+            )
         return SimpleNamespace(
             timestamp_ns=1,
-            orientation=_xyz(w=1.0),
             angular_velocity=SimpleNamespace(x=0.0, y=0.0, z=1.0),
-            linear_acceleration=SimpleNamespace(x=0.0, y=0.0, z=9.8),
+            linear_acceleration=SimpleNamespace(x=0.0, y=0.0, z=1.0),
         )
 
 

@@ -501,6 +501,24 @@ async def test_movement_sensor_without_slam(fake):
     assert r["linear_velocity"].y == 0.0
 
 
+async def test_movement_sensor_chassis_imu_axes(fake):
+    # The chassis IMU is z-down: a counterclockwise turn and gravity both read positive up on z,
+    # as Viam expects. Every IMU reports g; the sensor gives m/s². Other IMUs keep their axes.
+    s = make(movement_sensor.G2MovementSensor)
+    assert (await s.get_angular_velocity()).z == pytest.approx(math.degrees(1.0))
+    a = await s.get_linear_acceleration()
+    assert (a.x, a.y, a.z) == pytest.approx((0.0, 0.0, movement_sensor.STANDARD_GRAVITY))
+    raw = await s.do_command({"command": "imu"})
+    assert raw["imu"]["angular_velocity"]["z"] == -1.0
+    front = make(movement_sensor.G2MovementSensor, imu="front")
+    assert (await front.get_angular_velocity()).z == pytest.approx(math.degrees(1.0))
+    assert (await front.get_linear_acceleration()).z == pytest.approx(movement_sensor.STANDARD_GRAVITY)
+    raw = await s.do_command({"command": "imu", "imu": "front"})
+    assert raw["imu"]["linear_acceleration"]["z"] == 1.0
+    # x and y: the IMU's forward x and right y become Viam's y and x.
+    assert movement_sensor._chassis_imu_to_viam(1.0, 2.0, 3.0) == (2.0, 1.0, -3.0)
+
+
 async def test_movement_sensor_imu_only(fake):
     s = make(movement_sensor.G2MovementSensor, commanded_velocity=False)
     assert not (await s.get_properties()).linear_velocity_supported

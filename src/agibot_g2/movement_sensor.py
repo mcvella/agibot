@@ -54,6 +54,19 @@ def _viam_velocity(forward: float, left: float, up: float = 0.0) -> Vector3:
     return Vector3(x=-left, y=forward, z=up)
 
 
+STANDARD_GRAVITY = 9.80665
+
+
+def _chassis_imu_to_viam(x: float, y: float, z: float) -> Tuple[float, float, float]:
+    """A chassis IMU vector in Viam's base axes: x right, y forward, z up.
+
+    Measured on G2-Genie: at rest gravity reads -1 on the IMU's z, and a counterclockwise spin
+    reads negative on z, so it is mounted z-down. Its x and y are taken as forward and right
+    (front-right-down, the usual z-down mount); only z was checked.
+    """
+    return (y, x, -z)
+
+
 class G2MovementSensor(MovementSensor, EasyResource):
     MODEL: ClassVar[Any] = "viam:agibot:g2-movementsensor"
 
@@ -99,10 +112,13 @@ class G2MovementSensor(MovementSensor, EasyResource):
             raise RuntimeError("no odometry from the robot")
         return odom
 
-    async def _imu(self) -> Any:
-        data = await gdk.call("Imu", "get_latest_imu", gdk.enum("ImuType", IMUS[self.imu]), self.timeout_ms)
+    async def _imu(self, imu: Optional[str] = None) -> Any:
+        imu = imu or self.imu
+        if imu not in IMUS:
+            raise ValueError(f"imu must be one of {sorted(IMUS)}, got {imu!r}")
+        data = await gdk.call("Imu", "get_latest_imu", gdk.enum("ImuType", IMUS[imu]), self.timeout_ms)
         if data is None:
-            raise TimeoutError(f"no {self.imu} IMU data within {self.timeout_ms:.0f} ms")
+            raise TimeoutError(f"no {imu} IMU data within {self.timeout_ms:.0f} ms")
         return data
 
     async def get_position(
@@ -127,13 +143,18 @@ class G2MovementSensor(MovementSensor, EasyResource):
 
     async def get_angular_velocity(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> Vector3:
         x, y, z = _xyz(gdk.get(await self._imu(), "angular_velocity"))
+        if self.imu == "chassis":
+            x, y, z = _chassis_imu_to_viam(x, y, z)
         return Vector3(x=math.degrees(x), y=math.degrees(y), z=math.degrees(z))
 
     async def get_linear_acceleration(
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
     ) -> Vector3:
         x, y, z = _xyz(gdk.get(await self._imu(), "linear_acceleration"))
-        return Vector3(x=x, y=y, z=z)
+        if self.imu == "chassis":
+            x, y, z = _chassis_imu_to_viam(x, y, z)
+        # The GDK documents m/s², but G2-Genie's chassis, front and back IMUs all read 1.0 at rest: g.
+        return Vector3(x=STANDARD_GRAVITY * x, y=STANDARD_GRAVITY * y, z=STANDARD_GRAVITY * z)
 
     async def get_compass_heading(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> float:
         raise NotImplementedError("the G2 has no compass")
@@ -202,5 +223,6 @@ class G2MovementSensor(MovementSensor, EasyResource):
         if cmd == "odom":
             return {"odom": gdk.to_plain(await self._odom())}
         if cmd == "imu":
-            return {"imu": gdk.to_plain(await self._imu())}
+            # The raw message, in the IMU's own axes and units. "imu" reads another of the G2's IMUs.
+            return {"imu": gdk.to_plain(await self._imu(str(command.get("imu") or self.imu)))}
         raise NotImplementedError(f"unknown command {cmd!r}; supported: odom, imu")
