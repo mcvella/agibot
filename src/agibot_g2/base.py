@@ -3,8 +3,8 @@
 ``move_straight`` and ``spin`` run relative navigation (``Pnc``) tasks, so they use
 odometry and stop where asked. ``set_velocity`` and ``set_power`` drive the chassis
 directly with ``Pnc.move_chassis(Twist)`` after ``Pnc.request_chassis_control``; the
-twist is re-sent at a fixed rate until ``stop`` or the next command, since a chassis
-velocity command usually times out on its own.
+twist is re-sent at a fixed rate until ``stop`` or the next command. The chassis keeps
+driving at the last twist it received, so a stop must be the last twist that lands.
 """
 
 import asyncio
@@ -30,6 +30,10 @@ WIDTH_M = 0.436
 DEFAULT_CONTROL_MODE = 0
 # The same example re-sends the twist at 50 Hz.
 DEFAULT_VELOCITY_RATE_HZ = 50.0
+# How many zero twists a stop sends, one per velocity period.
+STOP_REPEATS = 5
+# How long to wait for request_chassis_control's task to show up in the task state.
+CONTROL_WAIT_S = 0.5
 
 
 def make_twist(vx: float, vy: float, wz: float) -> Any:
@@ -57,7 +61,10 @@ class G2Base(Base, EasyResource):
         self._move_id = 0
         self._velocity: Optional[tuple] = None
         self._velocity_task: Optional[asyncio.Task] = None
+        self._twist_lock = asyncio.Lock()
         self._has_control = False
+        # The Pnc task request_chassis_control started; it runs for as long as we hold the chassis.
+        self._control_task_id: Optional[int] = None
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
@@ -77,15 +84,20 @@ class G2Base(Base, EasyResource):
         self.max_angular_dps = float(attrs.get("max_angular_deg_per_sec", 60.0))
         self.velocity_period_s = 1.0 / float(attrs.get("velocity_rate_hz", DEFAULT_VELOCITY_RATE_HZ))
         self._has_control = False
+        self._control_task_id = None
 
     # --- direct velocity control ---
 
     async def _send_twist(self, vx: float, vy: float, wz: float) -> None:
-        await gdk.run(lambda: gdk.interface("Pnc").move_chassis(make_twist(vx, vy, wz)))
+        # One twist in flight at a time, in call order: a cancelled to_thread call still
+        # runs, and a stale twist landing after a stop would keep the chassis driving.
+        async with self._twist_lock:
+            await gdk.run(lambda: gdk.interface("Pnc").move_chassis(make_twist(vx, vy, wz)))
 
     async def _velocity_loop(self) -> None:
+        me = asyncio.current_task()
         try:
-            while self._velocity is not None:
+            while self._velocity_task is me and self._velocity is not None:
                 await self._send_twist(*self._velocity)
                 await asyncio.sleep(self.velocity_period_s)
         except asyncio.CancelledError:
@@ -95,47 +107,88 @@ class G2Base(Base, EasyResource):
             self._velocity = None
 
     async def _stop_velocity(self) -> bool:
-        """Stop the velocity loop; return True if it was running."""
+        """Stop the velocity loop and send zero twists; return True if it was running."""
         task, self._velocity_task = self._velocity_task, None
         was = self._velocity is not None or task is not None
         self._velocity = None
         if task is not None:
-            task.cancel()
+            # Let the loop finish its in-flight twist rather than cancel it.
             try:
                 await task
             except asyncio.CancelledError:
                 pass
         if was:
-            await self._send_twist(0.0, 0.0, 0.0)
+            for i in range(STOP_REPEATS):
+                if i:
+                    await asyncio.sleep(self.velocity_period_s)
+                await self._send_twist(0.0, 0.0, 0.0)
         return was
 
     async def _drive(self, vx: float, vy: float, wz: float) -> None:
-        # A new velocity replaces any navigation move in progress.
         self._move_id += 1
         self._moving = False
-        await self._cancel_nav()
+        from_rest = self._velocity is None
+        if from_rest:
+            # A new velocity replaces any navigation move in progress. Mid-drive the running
+            # task is our own chassis control, which clients like nav-stack-ui re-command
+            # every 200 ms, so don't look for one to cancel then.
+            await self._cancel_nav()
         if (vx, vy, wz) != self._velocity:
             self.logger.info("chassis twist vx=%.3f m/s vy=%.3f m/s wz=%.1f deg/s", vx, vy, math.degrees(wz))
         if vx == 0 and vy == 0 and wz == 0:
             await self._stop_velocity()
             return
-        # Ask for chassis control at the start of every drive from rest, like the GDK example
-        # does on each key press: a navigation task (move_straight, spin) or another client
-        # takes control away, and twists sent without it are silently ignored.
-        if self._velocity is None or not self._has_control:
-            await gdk.call("Pnc", "request_chassis_control", self.control_mode)
-            self._has_control = True
+        if from_rest or not self._has_control:
+            await self._request_control()
         self._velocity = (vx, vy, wz)
         await self._send_twist(vx, vy, wz)
         if self._velocity_task is None or self._velocity_task.done():
             self._velocity_task = asyncio.create_task(self._velocity_loop())
 
-    async def _cancel_nav(self) -> None:
+    async def _request_control(self) -> None:
+        """Hold the chassis for twists, unless our control task is still running.
+
+        Chassis control is a Pnc task. The GDK only logs a refused request ("Task is not in
+        IDLE, FAIL, SUCCESS or CANCELED state"), so watch for the task it starts.
+        """
+        before = await navigation.task_state()
+        if (
+            self._control_task_id is not None
+            and before["task_id"] == self._control_task_id
+            and before["state"] in navigation.ACTIVE_STATES
+        ):
+            self._has_control = True
+            return
+        await gdk.call("Pnc", "request_chassis_control", self.control_mode)
+        self._has_control = True
+        self._control_task_id = None
+        deadline = asyncio.get_running_loop().time() + CONTROL_WAIT_S
+        while True:
+            st = await navigation.task_state()
+            if st["task_id"] is not None and st["task_id"] != before["task_id"]:
+                self._control_task_id = st["task_id"]
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            await asyncio.sleep(0.02)
+        self.logger.warning(
+            "request_chassis_control(%d) started no Pnc task (current task %s is %s); the chassis may ignore twists",
+            self.control_mode,
+            before["task_id"],
+            before["state_name"],
+        )
+
+    async def _cancel_nav(self, include_remote_control: bool = False) -> None:
         # The GDK only cancels a task that is running or paused, and logs an error
         # ("Task is not in RUNNING or PAUSED state") for anything else, so leave
         # starting/canceling tasks alone and never let a failed cancel block a drive or stop.
+        # Our chassis control task is left alone too: cancelling it drops the twists that
+        # follow (including a stop's zero twists) while the chassis keeps its last
+        # velocity, and control can't be requested again until the cancel finishes.
         st = await navigation.task_state()
         if st["state"] not in navigation.CANCELLABLE_STATES or st["task_id"] is None:
+            return
+        if st["task_id"] == self._control_task_id and not include_remote_control:
             return
         try:
             await gdk.call("Pnc", "cancel_task", int(st["task_id"]))
@@ -145,7 +198,9 @@ class G2Base(Base, EasyResource):
     async def _relative(self, dx: float, dy: float, dyaw: float) -> None:
         await self._stop_velocity()
         # A navigation task takes the chassis out of remote control.
+        await self._cancel_nav(include_remote_control=True)
         self._has_control = False
+        self._control_task_id = None
         self._move_id += 1
         my_id = self._move_id
         self._moving = True
@@ -204,7 +259,8 @@ class G2Base(Base, EasyResource):
     async def is_moving(self) -> bool:
         if self._moving or self._velocity is not None:
             return True
-        return (await navigation.task_state())["state"] in navigation.ACTIVE_STATES
+        st = await navigation.task_state()
+        return st["task_id"] != self._control_task_id and st["state"] in navigation.ACTIVE_STATES
 
     async def get_properties(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> Base.Properties:
         return Base.Properties(width_meters=WIDTH_M, turning_radius_meters=0.0, wheel_circumference_meters=0.0)

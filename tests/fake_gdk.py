@@ -82,6 +82,8 @@ class World:
         self.odom = None
         self.pnc_requests = []
         self.twists = []
+        self.ignored_twists = []
+        self.control_task_id = None
         self.chassis_control = []
         self.task = {"task_id": 0, "state": 0, "message": ""}
         self.task_polls_until_done = 2
@@ -238,7 +240,7 @@ class Slam:
 class Pnc:
     def get_task_state(self):
         t = WORLD.task
-        if t["state"] == 2:
+        if t["state"] == 2 and t["task_id"] != WORLD.control_task_id:
             WORLD.task_polls_until_done -= 1
             if WORLD.task_polls_until_done <= 0:
                 t["state"] = 9
@@ -246,7 +248,7 @@ class Pnc:
 
     def _start(self, kind, req):
         WORLD.pnc_requests.append((kind, req))
-        WORLD.task = {"task_id": WORLD.task["task_id"] + 1, "state": 2, "message": ""}
+        WORLD.task = {"task_id": WORLD.task["task_id"] + 1, "state": 2, "type": 1, "message": ""}
         return 0
 
     def relative_move(self, req):
@@ -261,10 +263,18 @@ class Pnc:
         return 0
 
     def request_chassis_control(self, control_mode):
+        # Like the G2: control is a Pnc task (type 3 on the robot, though the GDK header says
+        # 2), refused (only logged) unless the current task is idle, cancelled, failed or succeeded.
         WORLD.chassis_control.append(control_mode)
+        if WORLD.task["state"] in (0, 7, 8, 9):
+            WORLD.task = {"task_id": WORLD.task["task_id"] + 1, "state": 2, "type": 3, "message": ""}
+            WORLD.control_task_id = WORLD.task["task_id"]
 
     def move_chassis(self, twist):
-        WORLD.twists.append((twist.linear.x, twist.linear.y, twist.angular.z))
+        # Twists only reach the chassis while the control task runs.
+        t = WORLD.task
+        held = t["task_id"] == WORLD.control_task_id and t["state"] == 2
+        (WORLD.twists if held else WORLD.ignored_twists).append((twist.linear.x, twist.linear.y, twist.angular.z))
 
 
 class Map:

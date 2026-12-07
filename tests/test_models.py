@@ -6,6 +6,7 @@ import math
 import os
 import random
 import struct
+import time
 import xml.etree.ElementTree as ET
 
 import fake_gdk
@@ -551,11 +552,59 @@ async def test_base_set_velocity_and_power(fake):
     await asyncio.sleep(0.05)
     assert len(fake.twists) == n
     assert not await b.is_moving()
-    # Every drive from rest asks for chassis control again (a nav task or stop may have taken it).
+    # A drive from rest keeps the control task that is still running...
     await b.set_velocity(Vector3(x=0, y=-200, z=0), Vector3(x=0, y=0, z=0))
     assert fake.twists[-1] == pytest.approx((-0.2, 0.0, 0.0))
-    assert fake.chassis_control == [base.DEFAULT_CONTROL_MODE] * 2
+    assert fake.chassis_control == [base.DEFAULT_CONTROL_MODE]
     await b.stop()
+    # ...and asks again once something else ended it.
+    fake.task["state"] = 7
+    await b.set_velocity(Vector3(x=0, y=200, z=0), Vector3(x=0, y=0, z=0))
+    assert fake.chassis_control == [base.DEFAULT_CONTROL_MODE] * 2
+    assert fake.twists[-1] == pytest.approx((0.2, 0.0, 0.0))
+    await b.stop()
+    assert fake.ignored_twists == []
+
+
+async def test_base_repeated_set_velocity_keeps_chassis_control(fake):
+    # nav-stack-ui re-sends set_velocity every 200 ms while a key is held.
+    from viam.components.base import Vector3
+
+    b = make(base.G2Base)
+    b.velocity_period_s = 0.005
+    for _ in range(3):
+        await b.set_velocity(Vector3(x=0, y=150, z=0), Vector3(x=0, y=0, z=0))
+        await asyncio.sleep(0.02)
+    assert fake.task["task_id"] == fake.control_task_id and fake.task["state"] == 2
+    assert fake.ignored_twists == []
+    await b.set_velocity(Vector3(x=0, y=0, z=0), Vector3(x=0, y=0, z=0))
+    assert fake.twists[-1] == (0.0, 0.0, 0.0)
+    assert not await b.is_moving()
+    await b.set_velocity(Vector3(x=0, y=150, z=0), Vector3(x=0, y=0, z=0))
+    assert fake.twists[-1] == pytest.approx((0.15, 0.0, 0.0))
+    await b.stop()
+    assert fake.twists[-1] == (0.0, 0.0, 0.0)
+    assert fake.ignored_twists == []
+
+
+async def test_base_stop_lands_after_slow_twist(fake, monkeypatch):
+    from viam.components.base import Vector3
+
+    orig = fake_gdk.Pnc.move_chassis
+
+    def slow_move_chassis(self, twist):
+        if twist.linear.x != 0:
+            time.sleep(0.05)
+        orig(self, twist)
+
+    monkeypatch.setattr(fake_gdk.Pnc, "move_chassis", slow_move_chassis)
+    b = make(base.G2Base)
+    b.velocity_period_s = 0.001
+    await b.set_velocity(Vector3(x=0, y=100, z=0), Vector3(x=0, y=0, z=0))
+    await asyncio.sleep(0.01)
+    await b.stop()
+    await asyncio.sleep(0.1)
+    assert fake.twists[-1] == (0.0, 0.0, 0.0)
 
 
 async def test_base_stop_cancels_navigation(fake):
