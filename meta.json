@@ -64,7 +64,7 @@
       "api": "rdk:component:movement_sensor",
       "model": "viam:agibot:g2-movementsensor",
       "markdown_link": "viam_agibot_g2-movementsensor.md",
-      "short_description": "IMU, plus linear velocity from AgiBot's chassis odometry"
+      "short_description": "Heading and velocity from AgiBot's chassis odometry, plus IMU"
     },
     {
       "api": "rdk:component:power_sensor",

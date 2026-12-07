@@ -23,7 +23,7 @@ AimDK is ROS 2.
 - [`viam:agibot:g2-right-gripper`](viam_agibot_g2-gripper.md) - Right end effector
 - [`viam:agibot:g2-camera`](viam_agibot_g2-camera.md) - One of the G2's cameras: the head RGB-D camera (color, depth and point clouds), the head stereo pair, or a gripper camera
 - [`viam:agibot:g2-lidar`](viam_agibot_g2-lidar.md) - Point clouds from the front, back or chest lidar
-- [`viam:agibot:g2-movementsensor`](viam_agibot_g2-movementsensor.md) - IMU, plus linear velocity from AgiBot's chassis odometry
+- [`viam:agibot:g2-movementsensor`](viam_agibot_g2-movementsensor.md) - Heading and velocity from AgiBot's chassis odometry, plus IMU
 - [`viam:agibot:g2-power`](viam_agibot_g2-power.md) - Battery level, voltage, current and charging status
 - [`viam:agibot:g2-base`](viam_agibot_g2-base.md) - Chassis velocity control, plus moves and spins through GDK navigation
 
