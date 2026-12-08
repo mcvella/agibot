@@ -55,6 +55,8 @@ class FakeRos:
         self.services[aimdk.SRV_SET_ACTION[0]] = self._set_action
         self.services[aimdk.SRV_GET_ACTION[0]] = lambda req: Bag(info=Bag(action_desc=self.mode, status=Bag(value=0)))
         self.services[aimdk.SRV_SET_INPUT[0]] = self._set_input
+        self.agent_run_mode = "normal"
+        self.services[aimdk.SRV_SET_AGENT[0]] = self._set_agent
         self._refresh()
 
     # --- simulated robot ---
@@ -93,6 +95,15 @@ class FakeRos:
                 return Bag(response=Bag(header=Bag(code=1)))
             self.registered_sources.add(name)
         return Bag(response=Bag(header=Bag(code=0)))
+
+    def _set_agent(self, req):
+        # Like the X2's voice agent: code 0, CommonState SUCCESS and a message.
+        for prop in req.contents.properties:
+            if prop.key.value == aimdk.AGENT_PROPERTY_RUN_MODE:
+                if prop.value not in aimdk.AGENT_RUN_MODES:
+                    return Bag(header=Bag(header=Bag(code=0), status=Bag(value=2), message="Invalid run mode"))
+                self.agent_run_mode = prop.value
+        return Bag(header=Bag(header=Bag(code=0), status=Bag(value=1), message="Set run mode successfully"))
 
     def published_on(self, topic):
         with self.lock:

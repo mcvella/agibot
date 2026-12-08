@@ -159,6 +159,12 @@
       "api": "rdk:component:power_sensor",
       "model": "viam:agibot:x2-power",
       "attributes": {}
+    },
+    {
+      "name": "voice-assistant",
+      "api": "rdk:component:switch",
+      "model": "viam:agibot:x2-voice-assistant",
+      "attributes": {}
     }
   ]
 }

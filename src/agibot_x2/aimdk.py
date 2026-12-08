@@ -4,6 +4,7 @@ Names and message layouts follow the AimDK X2 interface docs
 (https://x2-aimdk.agibot.com/en/latest/Interface/index.html).
 """
 
+import asyncio
 import math
 import os
 import threading
@@ -464,3 +465,40 @@ _upper_body = UpperBody()
 
 def upper_body() -> UpperBody:
     return _upper_body
+
+
+# --- voice agent ---
+
+# AgiBot's voice agent runs on the X2 Ultra's interaction computer (PC3). Its run mode
+# (AgentPropertyIdType.msg, AGENT_PROPERTY_RUN_MODE) is one of:
+# - no_voice: the agent is off and captures no audio.
+# - only_voice: no voice assistant; the agent only provides noise-reduced microphone audio.
+# - normal: the voice assistant and speech recognition are on (the factory setting).
+# The agent saves the mode in its configuration. The X2 EDU has no voice agent.
+SRV_SET_AGENT = ("/aimdk_5Fmsgs/srv/SetAgentPropertiesRequest", "aimdk_msgs/srv/SetAgentPropertiesRequest")
+AGENT_PROPERTY_TYPE = "aimdk_msgs/msg/AgentPropertiesValue"
+AGENT_PROPERTY_RUN_MODE = 2
+AGENT_RUN_MODES = ("no_voice", "only_voice", "normal")
+
+
+def set_agent_run_mode_sync(mode: str) -> None:
+    """Set the voice agent's run mode, raising if the agent doesn't answer or refuses it."""
+    if mode not in AGENT_RUN_MODES:
+        raise ValueError(f"unknown voice agent run mode {mode!r}; valid: {', '.join(AGENT_RUN_MODES)}")
+
+    def build(req: Any) -> None:
+        prop = ros.new(AGENT_PROPERTY_TYPE)
+        prop.key.value = AGENT_PROPERTY_RUN_MODE
+        prop.value = mode
+        req.contents.properties = [prop]
+
+    resp = ros.call_sync(*SRV_SET_AGENT, build)
+    code = int(getattr(resp.header.header, "code", 0) or 0)
+    status = int(getattr(resp.header.status, "value", 0) or 0)
+    if code != 0 or status not in (0, COMMON_SUCCESS):
+        message = str(getattr(resp.header, "message", "") or "")
+        raise RuntimeError(f"the voice agent refused run mode {mode}: {message or 'no reason given'} (code {code}, status {status})")
+
+
+async def set_agent_run_mode(mode: str) -> None:
+    await asyncio.to_thread(set_agent_run_mode_sync, mode)

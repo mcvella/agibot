@@ -111,9 +111,10 @@ from the fragment's calibrated (and image-checked) ones.
 - [`viam:agibot:x2-movementsensor`](viam_agibot_x2-movementsensor.md) - IMU, plus GNSS position
 - [`viam:agibot:x2-power`](viam_agibot_x2-power.md) - Battery level, voltage, current and charging status
 - [`viam:agibot:x2-base`](viam_agibot_x2-base.md) - Walking through locomotion velocity commands
+- [`viam:agibot:x2-voice-assistant`](viam_agibot_x2-voice-assistant.md) - Switch for AgiBot's voice assistant (X2 Ultra), off by default
 
 The X2 EDU has no cameras, lidar, GNSS or head and doesn't support end effectors, so only the `x2`,
-arm (not head), base, IMU and power models apply to it.
+arm (not head), base, IMU and power models apply to it. It has no voice assistant either.
 
 ## Where it runs
 

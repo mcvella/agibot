@@ -161,6 +161,12 @@
       "model": "viam:agibot:x2-base",
       "markdown_link": "viam_agibot_x2-base.md",
       "short_description": "Walks the X2 through locomotion velocity commands"
+    },
+    {
+      "api": "rdk:component:switch",
+      "model": "viam:agibot:x2-voice-assistant",
+      "markdown_link": "viam_agibot_x2-voice-assistant.md",
+      "short_description": "Turns AgiBot's X2 voice assistant off (the default) or on"
     }
   ],
   "entrypoint": "run.sh",

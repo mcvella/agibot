@@ -18,6 +18,7 @@ from agibot_x2.gripper import X2LeftGripper, X2RightGripper  # noqa: F401
 from agibot_x2.lidar import X2Lidar  # noqa: F401
 from agibot_x2.movement_sensor import X2MovementSensor  # noqa: F401
 from agibot_x2.power_sensor import X2PowerSensor  # noqa: F401
+from agibot_x2.voice import X2VoiceAssistant  # noqa: F401
 from agibot_x2.x2 import X2  # noqa: F401
 
 if __name__ == "__main__":

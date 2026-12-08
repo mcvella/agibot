@@ -14,7 +14,7 @@ from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
 from agibot_g2.kinematics import Chain
-from agibot_x2 import aimdk, arm, base, camera, gripper, lidar, movement_sensor, x2
+from agibot_x2 import aimdk, arm, base, camera, gripper, lidar, movement_sensor, voice, x2
 from agibot_x2.kinematics import chain_path
 
 FAST = {"speed_degs_per_sec": 3000, "move_timeout_sec": 5}
@@ -343,6 +343,54 @@ async def test_x2_ros_graph(x2ros):
     assert "environment" in out and "aimdk_msgs" in out["environment"]
     assert all(t.startswith("/aima") for t in out["topics"])
     assert out["nodes"] == ["/fake"]
+
+
+# --- voice assistant ---
+
+
+def agent_requests(x2ros):
+    sent = [req.contents.properties for service, req in x2ros.calls if service == aimdk.SRV_SET_AGENT[0]]
+    return [(p.key.value, p.value) for props in sent for p in props]
+
+
+async def test_voice_assistant_switch(x2ros):
+    sw = make(voice.X2VoiceAssistant)
+    sw._startup.join(5)
+    # Configuring the switch turns the assistant off; the agent still provides microphone audio.
+    assert x2ros.agent_run_mode == "only_voice"
+    assert await sw.get_number_of_positions() == (3, ["no_voice", "only_voice", "normal"])
+    assert await sw.get_position() == 1
+
+    await sw.set_position(2)
+    assert x2ros.agent_run_mode == "normal" and await sw.get_position() == 2
+    await sw.set_position(0)
+    assert x2ros.agent_run_mode == "no_voice" and await sw.get_position() == 0
+    with pytest.raises(ValueError):
+        await sw.set_position(3)
+    assert agent_requests(x2ros) == [(2, "only_voice"), (2, "normal"), (2, "no_voice")]
+
+    on = make(voice.X2VoiceAssistant, default_mode="normal")
+    on._startup.join(5)
+    assert x2ros.agent_run_mode == "normal" and await on.get_position() == 2
+    with pytest.raises(ValueError, match="default_mode"):
+        make(voice.X2VoiceAssistant, default_mode="off")
+
+
+async def test_voice_assistant_refused_or_missing(x2ros):
+    sw = make(voice.X2VoiceAssistant)
+    sw._startup.join(5)
+    x2ros.services[aimdk.SRV_SET_AGENT[0]] = lambda req: Bag(header=Bag(header=Bag(code=0), status=Bag(value=2), message="busy"))
+    with pytest.raises(RuntimeError, match="busy"):
+        await sw.set_position(2)
+    # The position is the mode the agent last accepted.
+    assert await sw.get_position() == 1
+
+    # The X2 EDU has no voice agent: the switch still configures, and says why it has no position.
+    del x2ros.services[aimdk.SRV_SET_AGENT[0]]
+    edu = make(voice.X2VoiceAssistant)
+    edu._startup.join(5)
+    with pytest.raises(RuntimeError, match="not available"):
+        await edu.get_position()
 
 
 # --- power ---
