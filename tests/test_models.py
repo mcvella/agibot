@@ -418,6 +418,81 @@ async def test_lidar_pcd(fake):
     assert struct.unpack("<8f", body) == (1, 2, 3, 9, 4, 5, 6, 7)
 
 
+def _pcd_xyz(data: bytes) -> list:
+    header, body = data.split(b"DATA binary\n")
+    k = len(header.split(b"FIELDS ")[1].split(b"\n")[0].split())
+    vals = struct.unpack(f"<{len(body) // 4}f", body)
+    return [tuple(round(v, 4) for v in vals[i : i + 3]) for i in range(0, len(vals), k)]
+
+
+async def test_lidar_crop_keeps_the_callers_height_band_and_range(fake):
+    # Mounted 0.3 m up and level: heights are the lidar's z plus 0.3.
+    fake.cloud = fake_gdk.cloud([(1, 0, 0, 1), (1, 0, 2, 1), (1, 0, -0.25, 1), (12, 0, 0, 1), (0.2, 0, 0, 1)])
+    lid = make(lidar.G2Lidar, lidar="front")
+    crop = {"z_min": 0.15, "z_max": 2.0, "min_range": 0.5, "max_range": 10.0, "mount": {"z": 0.3}}
+    data, mime = await lid.get_point_cloud(extra={"crop": crop})
+    assert mime == CameraMimeType.PCD
+    # Floor (0.05 m), above 2 m (2.3 m), past 10 m and inside 0.5 m are dropped; the rest come back unmoved.
+    assert _pcd_xyz(data) == [(1.0, 0.0, 0.0)]
+    whole, _ = await lid.get_point_cloud()
+    assert len(_pcd_xyz(whole)) == 5
+    unrelated, _ = await lid.get_point_cloud(extra={"something_else": 1})
+    assert len(_pcd_xyz(unrelated)) == 5
+
+
+async def test_lidar_crop_turns_points_as_nav_stack_mounts_do(fake):
+    # Rz(theta) @ Ry(pitch) @ Rx(roll), then the offset; positive pitch tilts the lidar's +x down.
+    # Pitched 90 degrees, the lidar's +x points at the floor and its +z points forward.
+    fake.cloud = fake_gdk.cloud([(1, 0, 0, 1), (0, 0, 2, 1)])
+    lid = make(lidar.G2Lidar, lidar="front")
+    down = {"z_min": 0.15, "z_max": 2.0, "mount": {"z": 0.3, "pitch": math.pi / 2}}
+    data, _ = await lid.get_point_cloud(extra={"crop": down})
+    assert _pcd_xyz(data) == [(0.0, 0.0, 2.0)]  # 2 m ahead at 0.3 m; the other is 0.7 m under the floor
+
+    # Turned around and 1 m forward of the base: 2 m ahead of the lidar is 1 m behind the base.
+    fake.cloud = fake_gdk.cloud([(2, 0, 0, 1), (3, 0, 0, 1)])
+    back = {"max_range": 1.5, "mount": {"x": 1.0, "theta": math.pi}}
+    data, _ = await lid.get_point_cloud(extra={"crop": back})
+    assert _pcd_xyz(data) == [(2.0, 0.0, 0.0)]
+
+    # Rolled 90 degrees: the lidar's +y points up.
+    fake.cloud = fake_gdk.cloud([(0, 1, 0, 1), (0, -1, 0, 1)])
+    up = {"z_min": 0.5, "mount": {"roll": math.pi / 2}}
+    data, _ = await lid.get_point_cloud(extra={"crop": up})
+    assert _pcd_xyz(data) == [(0.0, 1.0, 0.0)]
+
+
+@pytest.mark.parametrize(
+    "crop, message",
+    [
+        ("0.15", "must be an object"),
+        ({"z_min": "low"}, "z_min must be a number"),
+        ({"z_min": 2.0, "z_max": 0.15}, "is above z_max"),
+        ({"max_range": 0}, "max_range > 0"),
+        ({"mount": [0, 0, 0.3]}, "mount must be an object"),
+        ({"mount": {"pitch": "down"}}, "mount.pitch must be a number"),
+    ],
+)
+async def test_lidar_crop_says_what_is_wrong(fake, crop, message):
+    fake.cloud = fake_gdk.cloud([(1, 0, 0, 1)])
+    lid = make(lidar.G2Lidar, lidar="front")
+    with pytest.raises(ValueError, match=message):
+        await lid.get_point_cloud(extra={"crop": crop})
+
+
+async def test_lidar_info_reports_the_sweep_time_and_noise_tags(fake):
+    t0 = 1_796_745_006_300_000_000.0
+    pts = [(1, 0, 0, 10, 0, t0), (2, 0, 0, 10, 0, t0 + 40e6), (3, 0, 0, 10, 1, t0 + 99e6), (4, 0, 0, 10, 16, t0 + 50e6)]
+    fake.cloud = fake_gdk.livox_cloud(pts)
+    lid = make(lidar.G2Lidar, lidar="front")
+    info = await lid.do_command({"command": "info"})
+    assert info["fields"] == ["x", "y", "z", "reflectivity", "tag", "timestamp"]
+    assert info["point_time_span"] == pytest.approx(99e6)
+    assert info["tag_counts"] == {"0": 2, "1": 1, "16": 1}
+    data, _ = await lid.get_point_cloud(extra={"crop": {"max_range": 2.5}})
+    assert _pcd_xyz(data) == [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+
+
 async def test_lidar_unknown_command_says_not_implemented(fake):
     # nav-stack's SLAM asks for get_laser_scan and switches to point clouds only when the error says so.
     lid = make(lidar.G2Lidar, lidar="front")

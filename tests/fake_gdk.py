@@ -348,3 +348,22 @@ def cloud(points, pad=4):
         fields=fields,
         data=data,
     )
+
+
+def livox_cloud(points):
+    """A cloud laid out as G2-Genie's Livox Mid-360s send it: float32 x, y, z, uint8 reflectivity and tag,
+    float64 timestamp (22 bytes a point). ``points`` are (x, y, z, reflectivity, tag, timestamp)."""
+    step = 22
+    data = b"".join(struct.pack("<fffBBd", *p) for p in points)
+    layout = [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("reflectivity", 12, 2), ("tag", 13, 2), ("timestamp", 14, 8)]
+    return SimpleNamespace(
+        timestamp_ns=1,
+        width=len(points),
+        height=1,
+        point_step=step,
+        row_step=step * len(points),
+        is_bigendian=False,
+        is_dense=False,
+        fields=[SimpleNamespace(name=n, offset=o, datatype=t, count=1) for n, o, t in layout],
+        data=data,
+    )

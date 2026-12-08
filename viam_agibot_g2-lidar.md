@@ -34,11 +34,32 @@ on the robot; `struct_...` holds the CAD values. Each is tilted 10° down toward
 | `image_size_px` | int | Optional | Size of the top-down image in pixels (default `640`); the panorama is as wide and a quarter as tall. |
 | `image_range_m` | float | Optional | Meters from the lidar to the edge of the top-down image (default `10`). |
 
+## Cropping a point cloud (`extra.crop`)
+
+A caller that uses only part of the cloud can ask for just that part with `extra` on `GetPointCloud`, so
+the rest never crosses gRPC. Without `crop`, the whole cloud comes back. On G2-Genie a 2D mapper
+keeps about a fifth of each scan: 13% is floor, over half is above 2 m (mostly ceiling), and about a
+tenth is the robot itself.
+
+```json
+{"crop": {"z_min": 0.15, "z_max": 2.0, "min_range": 0.0, "max_range": 10.0,
+          "mount": {"x": 0.1672, "y": 0.2095, "z": 0.3686, "roll": 0.0026, "pitch": 0.1738, "theta": 0}}}
+```
+
+| Key | Description |
+|-----|-------------|
+| `z_min`, `z_max` | Height band to keep (m), in the frame `mount` puts the points in. Either may be left out. |
+| `min_range`, `max_range` | Horizontal distance (m) from that frame's origin to keep. Either may be left out. |
+| `mount` | Where the caller has this lidar: `x`, `y`, `z` in meters, `roll`, `pitch`, `theta` in radians. A point moves into the caller's frame as `Rz(theta) @ Ry(pitch) @ Rx(roll) @ p + (x, y, z)`; positive pitch tilts the lidar's +x down. These are nav-stack's lidar `mount` keys. Left out, the crop is judged in the lidar's own frame. |
+
+The mount is only used to choose points: the ones kept come back unchanged, still in the lidar's
+frame. A bad `crop` fails the call with a message saying which key is wrong.
+
 ## DoCommand
 
 | Command | Description |
 |---------|-------------|
-| `info`  | Size, point step, field names and timestamp of the latest scan. |
+| `info`  | Size, point step, field names and timestamp of the latest scan. When the scan has them, also `point_time_span` (the last point's `timestamp` minus the first's, in the field's units: how long the lidar took to sweep this scan) and `tag_counts` (points per Livox `tag` value; the bits mark points the lidar judges to be noise, and which return each point is; see Livox's protocol docs). |
 
 ## Images
 

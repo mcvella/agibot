@@ -2,6 +2,8 @@
 
 import asyncio
 import io
+import math
+from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -28,16 +30,13 @@ LIDARS: Dict[str, str] = {
 _DATATYPES = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
 
 
-def to_points(cloud: Any) -> Tuple[np.ndarray, List[str]]:
-    """Unpack an ``agibot_gdk`` PointCloud (PointCloud2 layout) into an (N, k) float32 array.
+def _fields(cloud: Any) -> Dict[str, Any]:
+    return {str(gdk.get(f, "name")): f for f in (gdk.get(cloud, "fields") or [])}
 
-    Columns are x, y, z in meters, plus ``intensity`` when present. Points with a NaN coordinate are dropped.
-    """
-    fields = {str(gdk.get(f, "name")): f for f in (gdk.get(cloud, "fields") or [])}
-    for axis in ("x", "y", "z"):
-        if axis not in fields:
-            raise ValueError(f"point cloud has no {axis} field; fields are {sorted(fields)}")
-    names = ["x", "y", "z"] + (["intensity"] if "intensity" in fields else [])
+
+def _records(cloud: Any, names: Sequence[str]) -> np.ndarray:
+    """The named fields of every point in an ``agibot_gdk`` PointCloud (PointCloud2 layout)."""
+    fields = _fields(cloud)
     endian = ">" if gdk.get(cloud, "is_bigendian", False) else "<"
     step = int(gdk.get(cloud, "point_step"))
     width = int(gdk.get(cloud, "width"))
@@ -47,7 +46,7 @@ def to_points(cloud: Any) -> Tuple[np.ndarray, List[str]]:
 
     dtype = np.dtype(
         {
-            "names": names,
+            "names": list(names),
             "formats": [endian + _DATATYPES[int(gdk.get(fields[n], "datatype"))] for n in names],
             "offsets": [int(gdk.get(fields[n], "offset")) for n in names],
             "itemsize": step,
@@ -55,16 +54,120 @@ def to_points(cloud: Any) -> Tuple[np.ndarray, List[str]]:
     )
     rows = min(height, len(data) // row_step) if row_step else 0
     raw = np.frombuffer(data, dtype=np.uint8, count=rows * row_step).reshape(rows, row_step)
-    points = raw[:, : width * step].copy().view(dtype).reshape(-1)
+    return raw[:, : width * step].copy().view(dtype).reshape(-1)
+
+
+def to_points(cloud: Any) -> Tuple[np.ndarray, List[str]]:
+    """Unpack an ``agibot_gdk`` PointCloud (PointCloud2 layout) into an (N, k) float32 array.
+
+    Columns are x, y, z in meters, plus ``intensity`` when present. Points with a NaN coordinate are dropped.
+    """
+    fields = _fields(cloud)
+    for axis in ("x", "y", "z"):
+        if axis not in fields:
+            raise ValueError(f"point cloud has no {axis} field; fields are {sorted(fields)}")
+    names = ["x", "y", "z"] + (["intensity"] if "intensity" in fields else [])
+    points = _records(cloud, names)
     out = np.empty((len(points), len(names)), dtype="<f4")
     for i, n in enumerate(names):
         out[:, i] = points[n]
     return out[~np.isnan(out[:, :3]).any(axis=1)], names
 
 
-def to_pcd(cloud: Any) -> bytes:
+@dataclass(frozen=True)
+class Crop:
+    """Which points a caller wants, judged in its own frame (``extra.crop`` on GetPointCloud)."""
+
+    z_min: float = -math.inf
+    z_max: float = math.inf
+    min_range: float = 0.0
+    max_range: float = math.inf
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    roll: float = 0.0
+    pitch: float = 0.0
+    theta: float = 0.0
+
+    def rotation(self) -> np.ndarray:
+        """Lidar to caller frame: ``Rz(theta) @ Ry(pitch) @ Rx(roll)``; positive pitch tilts the lidar's +x down."""
+        cz, sz = math.cos(self.theta), math.sin(self.theta)
+        cy, sy = math.cos(self.pitch), math.sin(self.pitch)
+        cx, sx = math.cos(self.roll), math.sin(self.roll)
+        rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]])
+        ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+        rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]])
+        return rz @ ry @ rx
+
+
+def _number(obj: Mapping[str, Any], key: str, default: float, where: str) -> float:
+    value = obj.get(key)
+    if value is None:
+        return default
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}.{key} must be a number, got {value!r}") from None
+    if math.isnan(out):
+        raise ValueError(f"{where}.{key} must be a number, got NaN")
+    return out
+
+
+def parse_crop(extra: Optional[Mapping[str, Any]]) -> Optional[Crop]:
+    """``extra["crop"]`` from GetPointCloud, checked. None when the caller asked for the whole cloud."""
+    raw = (extra or {}).get("crop")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError('extra.crop must be an object, such as {"z_min": 0.15, "z_max": 2.0}')
+    mount = raw.get("mount") or {}
+    if not isinstance(mount, Mapping):
+        raise ValueError("extra.crop.mount must be an object with x, y, z, roll, pitch and theta")
+    crop = Crop(
+        z_min=_number(raw, "z_min", -math.inf, "extra.crop"),
+        z_max=_number(raw, "z_max", math.inf, "extra.crop"),
+        min_range=_number(raw, "min_range", 0.0, "extra.crop"),
+        max_range=_number(raw, "max_range", math.inf, "extra.crop"),
+        **{k: _number(mount, k, 0.0, "extra.crop.mount") for k in ("x", "y", "z", "roll", "pitch", "theta")},
+    )
+    if crop.z_min > crop.z_max:
+        raise ValueError(f"extra.crop.z_min ({crop.z_min}) is above z_max ({crop.z_max})")
+    if crop.min_range < 0 or crop.max_range <= 0 or crop.min_range > crop.max_range:
+        raise ValueError(f"extra.crop needs 0 <= min_range <= max_range and max_range > 0, got {crop.min_range} and {crop.max_range}")
+    return crop
+
+
+def crop_points(points: np.ndarray, crop: Crop) -> np.ndarray:
+    """The points inside ``crop``'s height band and range, unchanged: still x, y, z in the lidar's frame."""
+    if len(points) == 0:
+        return points
+    moved = points[:, :3].astype(np.float64) @ crop.rotation().T + np.array([crop.x, crop.y, crop.z])
+    reach = np.hypot(moved[:, 0], moved[:, 1])
+    keep = (moved[:, 2] >= crop.z_min) & (moved[:, 2] <= crop.z_max) & (reach >= crop.min_range) & (reach <= crop.max_range)
+    return points[keep]
+
+
+def frame_info(cloud: Any) -> Dict[str, Any]:
+    """How long one scan took to sweep, and how many points the Livox flagged in each ``tag``."""
+    fields = _fields(cloud)
+    out: Dict[str, Any] = {}
+    if "timestamp" in fields:
+        stamps = _records(cloud, ["timestamp"])["timestamp"].astype(np.float64)
+        stamps = stamps[np.isfinite(stamps)]
+        if stamps.size:
+            out["point_time_first"] = float(stamps.min())
+            out["point_time_span"] = float(stamps.max() - stamps.min())
+    if "tag" in fields:
+        values, counts = np.unique(_records(cloud, ["tag"])["tag"], return_counts=True)
+        out["tag_counts"] = {str(int(v)): int(c) for v, c in zip(values, counts)}
+    return out
+
+
+def to_pcd(cloud: Any, crop: Optional[Crop] = None) -> bytes:
     """Convert an ``agibot_gdk`` PointCloud to a binary PCD with x, y, z in meters (and intensity when present)."""
     out, names = to_points(cloud)
+    if crop is not None:
+        out = crop_points(out, crop)
     count = len(out)
     k = len(names)
     header = (
@@ -225,8 +328,9 @@ class G2Lidar(Camera, EasyResource):
     async def get_point_cloud(
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
     ) -> Tuple[bytes, str]:
+        crop = parse_crop(extra)
         cloud = await self._latest()
-        return await gdk.run(lambda: to_pcd(cloud)), CameraMimeType.PCD
+        return await gdk.run(lambda: to_pcd(cloud, crop)), CameraMimeType.PCD
 
     async def get_images(
         self,
@@ -256,6 +360,7 @@ class G2Lidar(Camera, EasyResource):
                 "point_step": gdk.get(cloud, "point_step"),
                 "fields": [gdk.get(f, "name") for f in gdk.get(cloud, "fields") or []],
                 "timestamp_ns": gdk.get(cloud, "timestamp_ns"),
+                **(await gdk.run(lambda: frame_info(cloud))),
             }
         # Say "not implemented" in words: the type name doesn't survive gRPC, and nav-stack's SLAM
         # probes lidars with get_laser_scan and only falls back to get_point_cloud for good when the
