@@ -462,6 +462,18 @@ async def test_lidar_crop_turns_points_as_nav_stack_mounts_do(fake):
     assert _pcd_xyz(data) == [(0.0, 1.0, 0.0)]
 
 
+async def test_lidar_crop_drops_the_robot_itself(fake):
+    # A 0.6 x 0.4 m robot: its own arm 0.2 m ahead and 0.15 m left is inside; a wall 1 m ahead is not.
+    fake.cloud = fake_gdk.cloud([(0.2, 0.15, 0.5, 1), (1.0, 0.0, 0.5, 1), (0.2, 0.25, 0.5, 1)])
+    lid = make(lidar.G2Lidar, lidar="front")
+    box = {"footprint": {"length": 0.6, "width": 0.4}}
+    data, _ = await lid.get_point_cloud(extra={"crop": box})
+    assert _pcd_xyz(data) == [(1.0, 0.0, 0.5), (0.2, 0.25, 0.5)]
+    disk = {"footprint": {"radius": 0.3}}
+    data, _ = await lid.get_point_cloud(extra={"crop": disk})
+    assert _pcd_xyz(data) == [(1.0, 0.0, 0.5), (0.2, 0.25, 0.5)]
+
+
 @pytest.mark.parametrize(
     "crop, message",
     [
@@ -471,6 +483,8 @@ async def test_lidar_crop_turns_points_as_nav_stack_mounts_do(fake):
         ({"max_range": 0}, "max_range > 0"),
         ({"mount": [0, 0, 0.3]}, "mount must be an object"),
         ({"mount": {"pitch": "down"}}, "mount.pitch must be a number"),
+        ({"footprint": 0.6}, "footprint must be an object"),
+        ({"footprint": {"length": -1}}, "must not be negative"),
     ],
 )
 async def test_lidar_crop_says_what_is_wrong(fake, crop, message):

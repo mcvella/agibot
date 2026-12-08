@@ -88,6 +88,10 @@ class Crop:
     roll: float = 0.0
     pitch: float = 0.0
     theta: float = 0.0
+    # The robot's own outline around the caller frame's origin: a length x width rectangle, or a radius.
+    footprint_length: float = 0.0
+    footprint_width: float = 0.0
+    footprint_radius: float = 0.0
 
     def rotation(self) -> np.ndarray:
         """Lidar to caller frame: ``Rz(theta) @ Ry(pitch) @ Rx(roll)``; positive pitch tilts the lidar's +x down."""
@@ -123,13 +127,19 @@ def parse_crop(extra: Optional[Mapping[str, Any]]) -> Optional[Crop]:
     mount = raw.get("mount") or {}
     if not isinstance(mount, Mapping):
         raise ValueError("extra.crop.mount must be an object with x, y, z, roll, pitch and theta")
+    footprint = raw.get("footprint") or {}
+    if not isinstance(footprint, Mapping):
+        raise ValueError("extra.crop.footprint must be an object with length and width, or radius")
     crop = Crop(
         z_min=_number(raw, "z_min", -math.inf, "extra.crop"),
         z_max=_number(raw, "z_max", math.inf, "extra.crop"),
         min_range=_number(raw, "min_range", 0.0, "extra.crop"),
         max_range=_number(raw, "max_range", math.inf, "extra.crop"),
         **{k: _number(mount, k, 0.0, "extra.crop.mount") for k in ("x", "y", "z", "roll", "pitch", "theta")},
+        **{f"footprint_{k}": _number(footprint, k, 0.0, "extra.crop.footprint") for k in ("length", "width", "radius")},
     )
+    if min(crop.footprint_length, crop.footprint_width, crop.footprint_radius) < 0:
+        raise ValueError("extra.crop.footprint sizes must not be negative")
     if crop.z_min > crop.z_max:
         raise ValueError(f"extra.crop.z_min ({crop.z_min}) is above z_max ({crop.z_max})")
     if crop.min_range < 0 or crop.max_range <= 0 or crop.min_range > crop.max_range:
@@ -144,6 +154,10 @@ def crop_points(points: np.ndarray, crop: Crop) -> np.ndarray:
     moved = points[:, :3].astype(np.float64) @ crop.rotation().T + np.array([crop.x, crop.y, crop.z])
     reach = np.hypot(moved[:, 0], moved[:, 1])
     keep = (moved[:, 2] >= crop.z_min) & (moved[:, 2] <= crop.z_max) & (reach >= crop.min_range) & (reach <= crop.max_range)
+    if crop.footprint_length > 0 and crop.footprint_width > 0:
+        keep &= ~((np.abs(moved[:, 0]) <= crop.footprint_length / 2) & (np.abs(moved[:, 1]) <= crop.footprint_width / 2))
+    elif crop.footprint_radius > 0:
+        keep &= reach > crop.footprint_radius
     return points[keep]
 
 
