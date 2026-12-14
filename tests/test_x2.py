@@ -14,7 +14,7 @@ from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
 from agibot_g2.kinematics import Chain
-from agibot_x2 import aimdk, arm, base, camera, gripper, lidar, movement_sensor, voice, x2
+from agibot_x2 import aimdk, arm, base, camera, gripper, lidar, movement_sensor, odometry, voice, x2
 from agibot_x2.kinematics import chain_path
 
 FAST = {"speed_degs_per_sec": 3000, "move_timeout_sec": 5}
@@ -348,6 +348,72 @@ async def test_lidar(x2ros):
     assert mime == CameraMimeType.PCD and b"POINTS 1" in pcd
 
 
+async def test_lidar_point_times(x2ros):
+    # the layout the X2's lidar sends: 32 bytes a point, with the nanoseconds since the scan began as a double
+    names = [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("intensity", 16, 7), ("ring", 20, 4), ("timestamp", 24, 8)]
+    fields = [Bag(name=n, offset=o, datatype=d, count=1) for n, o, d in names]
+
+    def point(x, intensity, ns):
+        return struct.pack("<3f4xfH2xd", x, 0.0, 0.0, intensity, 3, ns)
+
+    # out of order, and with a point the lidar could not range in between
+    data = point(2.0, 20.0, 95_000_000.0) + point(float("nan"), 0.0, 60_000_000.0) + point(1.0, 10.0, 5_000_000.0)
+    x2ros.messages[lidar.TOPIC] = Bag(
+        fields=fields, point_step=32, width=3, height=1, row_step=96, data=data, is_bigendian=False, header=Bag(frame_id="lidar")
+    )
+    pcd, _ = await make(lidar.X2Lidar, point_times=True).get_point_cloud()
+    header, body = pcd.split(b"DATA binary\n")
+    assert b"FIELDS x y z intensity time" in header and b"POINTS 2" in header
+    rows = [struct.unpack_from("<5f", body, 20 * i) for i in range(2)]
+    # sorted by time, counted in seconds from the first point that was kept
+    assert rows[0] == pytest.approx((1.0, 0.0, 0.0, 10.0, 0.0))
+    assert rows[1] == pytest.approx((2.0, 0.0, 0.0, 20.0, 0.090))
+    # off unless asked for, so nothing changes for a consumer that does not know the field
+    pcd, _ = await make(lidar.X2Lidar).get_point_cloud()
+    assert b"FIELDS x y z intensity\n" in pcd
+
+
+async def test_lidar_times_for_one_request(x2ros):
+    names = [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("intensity", 16, 7), ("ring", 20, 4), ("timestamp", 24, 8)]
+    fields = [Bag(name=n, offset=o, datatype=d, count=1) for n, o, d in names]
+
+    def point(x, intensity, ns):
+        return struct.pack("<3f4xfH2xd", x, 0.0, 0.0, intensity, 3, ns)
+
+    data = point(2.0, 20.0, 95_000_000.0) + point(1.0, 10.0, 5_000_000.0)
+    x2ros.messages[lidar.TOPIC] = Bag(
+        fields=fields,
+        point_step=32,
+        width=2,
+        height=1,
+        row_step=64,
+        data=data,
+        is_bigendian=False,
+        header=Bag(frame_id="lidar", stamp=Bag(sec=1_700_000_000, nanosec=250_000_000)),
+    )
+    plain = make(lidar.X2Lidar)
+    # a caller that asks gets the times and the stamp, on a lidar that is not set up to send them
+    pcd, _ = await plain.get_point_cloud(extra={"point_times": True, "stamp": True})
+    header, body = pcd.split(b"DATA binary\n")
+    # the first point was measured 5 ms after the scan began
+    assert header.startswith(b"# stamp_ns 1700000000255000000\nVERSION .7\n")
+    assert b"FIELDS x y z intensity time" in header
+    assert struct.unpack_from("<5f", body, 20)[4] == pytest.approx(0.090)
+    # the stamp alone leaves the points as they were
+    pcd, _ = await plain.get_point_cloud(extra={"stamp": True})
+    assert pcd.startswith(b"# stamp_ns 1700000000255000000\n") and b"FIELDS x y z intensity\n" in pcd
+    # and the next caller, who did not ask, gets neither
+    pcd, _ = await plain.get_point_cloud()
+    assert pcd.startswith(b"VERSION .7\n") and b"FIELDS x y z intensity\n" in pcd
+    # a request can also turn the times off on a lidar that sends them by default
+    pcd, _ = await make(lidar.X2Lidar, point_times=True).get_point_cloud(extra={"point_times": False})
+    assert b"FIELDS x y z intensity\n" in pcd
+    # a message with no header stamp gets no comment
+    x2ros.messages[lidar.TOPIC].header = Bag(frame_id="lidar")
+    pcd, _ = await plain.get_point_cloud(extra={"stamp": True})
+    assert pcd.startswith(b"VERSION .7\n")
+
+
 async def test_movement_sensor(x2ros):
     x2ros.messages[movement_sensor.IMUS["torso"]] = Bag(
         orientation=Bag(x=0.0, y=0.0, z=math.sin(math.pi / 4), w=math.cos(math.pi / 4)),
@@ -364,6 +430,45 @@ async def test_movement_sensor(x2ros):
     s = make(movement_sensor.X2MovementSensor, gnss=True)
     pos, alt = await s.get_position()
     assert pos.latitude == 40.0 and alt == 10.0
+    assert (await s.get_properties()).orientation_supported
+
+
+async def test_movement_sensor_without_orientation(x2ros):
+    # what the IMU inside the lidar sends: rates and acceleration, and the identity where an orientation would be
+    x2ros.messages[movement_sensor.IMUS["lidar"]] = Bag(
+        orientation=Bag(x=0.0, y=0.0, z=0.0, w=1.0),
+        angular_velocity=Bag(x=0.0, y=0.0, z=0.5),
+        linear_acceleration=Bag(x=9.7, y=0.0, z=1.5),
+    )
+    s = make(movement_sensor.X2MovementSensor, imu="lidar")
+    assert not (await s.get_properties()).orientation_supported
+    with pytest.raises(NotImplementedError):
+        await s.get_orientation()
+    assert (await s.get_linear_acceleration()).x == pytest.approx(9.7)
+
+
+async def test_leg_odometry(x2ros):
+    x2ros.messages[odometry.TOPIC] = Bag(
+        pose=Bag(pose=Bag(orientation=Bag(x=0.0, y=0.0, z=math.sin(math.pi / 4), w=math.cos(math.pi / 4)))),
+        twist=Bag(twist=Bag(linear=Bag(x=0.3, y=-0.05, z=0.0), angular=Bag(x=0.0, y=0.0, z=0.5))),
+    )
+    s = make(odometry.X2LegOdometry)
+    v = await s.get_linear_velocity()
+    # the robot faces +Y of leg_odom here, and the message gives the velocity in leg_odom. moving
+    # along -Y of leg_odom at 0.05 is moving backwards, and +X of leg_odom at 0.3 is moving right.
+    assert (v.x, v.y, v.z) == pytest.approx((-0.05, -0.3, 0.0), abs=1e-9)
+    assert (await s.get_angular_velocity()).z == pytest.approx(math.degrees(0.5))
+    o = await s.get_orientation()
+    assert o.o_z == pytest.approx(1.0) and o.theta == pytest.approx(90.0)
+    props = await s.get_properties()
+    assert props.linear_velocity_supported and props.angular_velocity_supported and props.orientation_supported
+    assert not props.position_supported and not props.linear_acceleration_supported
+    readings = await s.get_readings()
+    assert readings["linear_velocity"].y == pytest.approx(-0.3)
+    with pytest.raises(NotImplementedError):
+        await s.get_position()
+    with pytest.raises(NotImplementedError):
+        await s.get_linear_acceleration()
 
 
 # --- whole robot ---

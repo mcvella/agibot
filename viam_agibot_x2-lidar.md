@@ -14,6 +14,22 @@ A Viam `camera` that serves the X2 Ultra's chest lidar (`/aima/hal/sensor/lidar_
 | `timeout_ms` | float | Optional  | How long to wait for a point cloud (default `2000`). |
 | `image_size_px` | int | Optional | Size of the top-down image in pixels (default `640`); the panorama is as wide and a quarter as tall. |
 | `image_range_m` | float | Optional | Meters from the lidar to the edge of the top-down image (default `10`). |
+| `point_times` | bool | Optional | Add a `time` field to the PCD: the seconds from the scan's first point to each point, with the points sorted by it (default `false`). A scan takes about 95 ms to sweep, so a consumer that corrects for the lidar's own motion needs this. |
+
+## Asking for the times of one cloud
+
+A caller can pass these in the `extra` of `GetPointCloud`, so that one reader gets them and every
+other reader of the lidar gets the plain cloud:
+
+| `extra` key | Type | What it does |
+|-------------|------|--------------|
+| `point_times` | bool | Add the `time` field for this cloud, or leave it out, whatever the attribute says. |
+| `stamp` | bool | Begin the PCD's header with a comment, `# stamp_ns <n>`: when the first point of the cloud was measured, in nanoseconds on the robot's clock. |
+
+`GetPointCloud` returns the newest scan, which a caller that polls gets up to a scan period after it
+was taken, and the reply has no place for a time. The comment is how the caller can tell when the
+scan was taken, and with `time` when each point was. PCD readers skip a comment line, so a reader
+that does not know it is not affected.
 
 ## DoCommand
 

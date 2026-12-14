@@ -110,6 +110,7 @@ from the fragment's calibrated (and image-checked) ones.
 - [`viam:agibot:x2-camera`](viam_agibot_x2-camera.md) - RGB-D color or depth, stereo left or right, or rear head camera
 - [`viam:agibot:x2-lidar`](viam_agibot_x2-lidar.md) - Chest lidar point clouds
 - [`viam:agibot:x2-movementsensor`](viam_agibot_x2-movementsensor.md) - IMU, plus GNSS position
+- [`viam:agibot:x2-leg-odometry`](viam_agibot_x2-leg-odometry.md) - linear and angular velocity from the legs
 - [`viam:agibot:x2-power`](viam_agibot_x2-power.md) - Battery level, voltage, current and charging status
 - [`viam:agibot:x2-base`](viam_agibot_x2-base.md) - Walking through locomotion velocity commands
 - [`viam:agibot:x2-voice-assistant`](viam_agibot_x2-voice-assistant.md) - Switch for AgiBot's voice assistant (X2 Ultra), off by default

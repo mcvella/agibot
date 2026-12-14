@@ -157,6 +157,12 @@
       "short_description": "X2 IMU orientation, angular velocity and acceleration, plus GNSS"
     },
     {
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:x2-leg-odometry",
+      "markdown_link": "viam_agibot_x2-leg-odometry.md",
+      "short_description": "X2 leg odometry: linear and angular velocity of the pelvis from the joints"
+    },
+    {
       "api": "rdk:component:power_sensor",
       "model": "viam:agibot:x2-power",
       "markdown_link": "viam_agibot_x2-power.md",

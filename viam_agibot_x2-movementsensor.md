@@ -7,7 +7,7 @@ plus position from the X2 Ultra's GNSS module when `gnss` is on. The X2 reports 
 |----------|-------|
 | `torso`  | `/aima/hal/imu/torso/state` (default, 500 Hz) |
 | `chest`  | `/aima/hal/imu/chest/state` (500 Hz) |
-| `lidar`  | `/aima/hal/sensor/lidar_chest_front/imu` |
+| `lidar`  | `/aima/hal/sensor/lidar_chest_front/imu` (200 Hz, inside the lidar and so fixed to it; rates and acceleration only, GetOrientation is not supported) |
 | `rgbd`   | `/aima/hal/sensor/rgbd_head_front/imu` |
 | `stereo` | `/aima/hal/sensor/stereo_head_front/imu` |
 

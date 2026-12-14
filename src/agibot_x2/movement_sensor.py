@@ -31,6 +31,12 @@ def _xyz(v: Any) -> Tuple[float, float, float]:
     return float(v.x), float(v.y), float(v.z)
 
 
+def _has_orientation(q: Any) -> bool:
+    """False for the quaternions an IMU without an orientation sends: all zero, or exactly the identity."""
+    x, y, z, w = float(q.x), float(q.y), float(q.z), float(q.w)
+    return not (x == 0.0 and y == 0.0 and z == 0.0 and w in (0.0, 1.0))
+
+
 class X2MovementSensor(MovementSensor, EasyResource):
     MODEL: ClassVar[Any] = "viam:agibot:x2-movementsensor"
 
@@ -92,8 +98,18 @@ class X2MovementSensor(MovementSensor, EasyResource):
 
     async def get_orientation(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> Orientation:
         q = (await self._imu()).orientation
+        if not _has_orientation(q):
+            raise NotImplementedError(f"the {self.imu} IMU reports rates and acceleration, and no orientation")
         ox, oy, oz, theta = quat_to_ov((float(q.w), float(q.x), float(q.y), float(q.z)))
         return Orientation(o_x=ox, o_y=oy, o_z=oz, theta=theta)
+
+    async def _orientation_supported(self) -> bool:
+        # the IMU inside the lidar fills the quaternion with the identity. we can only tell by
+        # looking at a message, and say yes when there is none yet, as we always did.
+        try:
+            return _has_orientation((await self._imu()).orientation)
+        except TimeoutError:
+            return True
 
     async def get_properties(
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
@@ -101,7 +117,7 @@ class X2MovementSensor(MovementSensor, EasyResource):
         return MovementSensor.Properties(
             linear_velocity_supported=False,
             angular_velocity_supported=True,
-            orientation_supported=True,
+            orientation_supported=await self._orientation_supported(),
             position_supported=self.gnss,
             compass_heading_supported=False,
             linear_acceleration_supported=True,
