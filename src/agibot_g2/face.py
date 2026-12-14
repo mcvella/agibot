@@ -48,6 +48,15 @@ MOTION_SCALE = 0.5
 SCROLL_SPEED = 1000.0  # screen pixels per second
 KEEP_VIDEOS = 5  # rendered videos kept on disk, newest first
 
+# AgiBot's software shows its own videos on the same player: charging, low power, listening, speaking and so on,
+# then falls back to its idle face. When it falls back to one of these, the face chosen here goes back up.
+AGIBOT_IDLE = ("default.mp4", "idle.mp4", "boot_video.mp4")
+KEPT_FILE = "kept.json"  # the face to keep, so it comes back after a restart too
+WATCH_RETRY_S = 2.0  # how soon to reconnect to the player when it goes away
+MAX_RESTORES = 5  # if AgiBot puts its face back this often in a minute, stop fighting it for a while
+RESTORE_WINDOW_S = 60.0
+RESTORE_PAUSE_S = 300.0
+
 BOLD_FONTS = [
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -400,6 +409,44 @@ class Mpv:
         self.command("loadfile", path, "replace")
         self.command("set_property", "loop-file", "inf")
 
+    def watch(self, on_path: Callable[[Any], None], stop: threading.Event) -> None:
+        """Call on_path with the player's file each time it changes, until stop is set.
+
+        One connection that mpv tells about changes (observe_property), rather than asking over and over: mpv logs
+        every connection, and its log already grows by megabytes a day. It reconnects when the player restarts.
+        """
+        while not stop.is_set():
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(1.0)
+            try:
+                s.connect(self.path)
+                s.sendall((json.dumps({"command": ["observe_property", 1, "path"], "request_id": 2}) + "\n").encode())
+                buf = b""
+                while not stop.is_set():
+                    try:
+                        chunk = s.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break  # the player went away
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        try:
+                            msg = json.loads(line)
+                        except ValueError:
+                            continue
+                        if msg.get("event") == "property-change" and msg.get("name") == "path":
+                            try:
+                                on_path(msg.get("data"))
+                            except Exception as e:  # noqa: BLE001 - keep watching whatever one change did
+                                LOGGER.warning("face screen: handling a change of the player's file failed: %s", e)
+            except OSError:
+                pass
+            finally:
+                s.close()
+            stop.wait(WATCH_RETRY_S)
+
     def status(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for prop in ("path", "time-pos", "duration", "loop-file"):
@@ -416,13 +463,21 @@ class Mpv:
 class G2Face(Generic, EasyResource):
     MODEL: ClassVar[Any] = "viam:agibot:g2-face"
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, mpv: Optional[Mpv] = None):
         super().__init__(name)
-        self.mpv = Mpv()
+        self.mpv = mpv or Mpv()
         self._render_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._play_lock = threading.Lock()  # a show and a restore never interleave
         self._generation = 0  # bumped by every show; a background render only plays if still current
         self._rendering: Optional[str] = None  # what a background render is making, for status
+        self._kept: Optional[str] = self._load_kept()  # the face to put back when AgiBot shows its own
+        self._restores: List[float] = []
+        self._paused_until = 0.0
+        self._stop = threading.Event()
+        # The watcher reads self.mpv on each connection, so a player swapped in later is picked up.
+        self._watcher = threading.Thread(target=lambda: self.mpv.watch(self._on_player_path, self._stop), name="face-keep", daemon=True)
+        self._watcher.start()
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
@@ -436,6 +491,9 @@ class G2Face(Generic, EasyResource):
 
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]):
         pass
+
+    async def close(self):
+        self._stop.set()
 
     # Rendering -------------------------------------------------------
 
@@ -454,8 +512,7 @@ class G2Face(Generic, EasyResource):
             self._prune(keep=path)
         return path
 
-    @staticmethod
-    def _prune(keep: str) -> None:
+    def _prune(self, keep: str) -> None:
         d = os.path.dirname(keep)
         videos = sorted(
             (os.path.join(d, n) for n in os.listdir(d) if n.startswith("face-") and n.endswith(".mp4")),
@@ -463,7 +520,7 @@ class G2Face(Generic, EasyResource):
             reverse=True,
         )
         for old in videos[KEEP_VIDEOS:]:
-            if old != keep:
+            if old not in (keep, self._kept):
                 try:
                     os.remove(old)
                 except OSError:
@@ -499,18 +556,23 @@ class G2Face(Generic, EasyResource):
             self._generation += 1
             return self._generation
 
-    def _play(self, path: str, kind: str) -> Dict[str, Any]:
-        self._bump()
-        self.mpv.play(path)
+    def _play(self, path: str, kind: str, keep: bool = True) -> Dict[str, Any]:
+        with self._play_lock:
+            self._bump()
+            self.mpv.play(path)
+            if kind == "reset":
+                self._set_kept(None)  # AgiBot's own face, and its software decides from here
+            elif keep:
+                self._set_kept(path)
         LOGGER.info("face screen now shows %s (%s)", path, kind)
         return {"playing": path, "kind": kind}
 
-    def _play_moving(self, key: Dict[str, Any], kind: str, frames: Callable[[], Iterable[Any]]) -> Dict[str, Any]:
+    def _play_moving(self, key: Dict[str, Any], kind: str, frames: Callable[[], Iterable[Any]], keep: bool = True) -> Dict[str, Any]:
         """Moving videos take a while to render: play at once if already made, else render in the background."""
         path = self._path(key)
         if os.path.exists(path):
             os.utime(path)
-            return self._play(path, kind)
+            return self._play(path, kind, keep)
         gen = self._bump()
         with self._state_lock:
             self._rendering = kind
@@ -518,10 +580,14 @@ class G2Face(Generic, EasyResource):
         def work() -> None:
             try:
                 self._render(key, MOTION_FPS, frames(), MOTION_SCALE)
-                with self._state_lock:
-                    current = gen == self._generation
-                if current:  # nothing else was shown meanwhile
-                    self.mpv.play(path)
+                with self._play_lock:
+                    with self._state_lock:
+                        current = gen == self._generation
+                    if current:  # nothing else was shown meanwhile
+                        self.mpv.play(path)
+                        if keep:
+                            self._set_kept(path)
+                if current:
                     LOGGER.info("face screen now shows %s (%s)", path, kind)
             except Exception as e:  # noqa: BLE001 - only the log can report it now
                 LOGGER.error("could not render the face screen's %s: %s", kind, e)
@@ -534,10 +600,80 @@ class G2Face(Generic, EasyResource):
         LOGGER.info("rendering the face screen's %s; it plays when done", kind)
         return {"rendering": True, "kind": kind, "file": path}
 
+    # Keeping the chosen face -------------------------------------------
+
+    @staticmethod
+    def _kept_path() -> str:
+        return os.path.join(_video_dir(), KEPT_FILE)
+
+    def _load_kept(self) -> Optional[str]:
+        try:
+            with open(self._kept_path()) as f:
+                path = json.load(f).get("file")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return path if isinstance(path, str) and os.path.isfile(path) else None
+
+    def _set_kept(self, path: Optional[str]) -> None:
+        with self._state_lock:
+            self._kept = path
+            self._restores = []
+            self._paused_until = 0.0
+        try:
+            if path is None:
+                if os.path.exists(self._kept_path()):
+                    os.remove(self._kept_path())
+            else:
+                tmp = self._kept_path() + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"file": path}, f)
+                os.replace(tmp, self._kept_path())
+        except OSError as e:
+            LOGGER.warning("could not save the face to keep (%s); it is kept until the module restarts", e)
+
+    def _on_player_path(self, now: Any) -> None:
+        """The player's file changed. If AgiBot's software went back to its idle face, put the kept face back."""
+        if not isinstance(now, str) or os.path.basename(now) not in AGIBOT_IDLE:
+            return  # ours, a one-off, or one of AgiBot's states (charging, listening ...): leave it
+        with self._play_lock:
+            with self._state_lock:
+                kept, rendering, paused_until = self._kept, self._rendering, self._paused_until
+            if not kept or rendering or now == kept:
+                return
+            t = time.monotonic()
+            if t < paused_until:
+                return
+            if not os.path.isfile(kept):
+                LOGGER.warning("the face to keep, %s, is gone; leaving AgiBot's face up", kept)
+                self._set_kept(None)
+                return
+            with self._state_lock:
+                self._restores = [r for r in self._restores if t - r < RESTORE_WINDOW_S] + [t]
+                fighting = len(self._restores) > MAX_RESTORES
+                if fighting:
+                    self._paused_until = t + RESTORE_PAUSE_S
+                    self._restores = []
+            if fighting:
+                LOGGER.warning(
+                    "AgiBot's software keeps putting its own face back (%d times in %.0f s); leaving it for %.0f s before keeping %s again",
+                    MAX_RESTORES + 1,
+                    RESTORE_WINDOW_S,
+                    RESTORE_PAUSE_S,
+                    kept,
+                )
+                return
+            try:
+                self.mpv.play(kept)
+            except RuntimeError as e:
+                LOGGER.warning("could not put the face back: %s", e)
+                return
+        LOGGER.info("AgiBot's software showed its own face (%s); showing %s again", now, kept)
+
     # DoCommand -------------------------------------------------------
 
     def _show(self, cmd: Mapping[str, Any]) -> Dict[str, Any]:
         background = parse_color(cmd.get("background"), (0, 0, 0))
+        keep = bool(cmd.get("keep", True))
         seconds = float(cmd.get("seconds_per_image", 3))
         if seconds <= 0:
             raise ValueError("seconds_per_image must be more than 0")
@@ -551,29 +687,29 @@ class G2Face(Generic, EasyResource):
             if laid is not None:
                 font, size, lines = laid
                 frame = text_frame(font, size, lines, color, background)
-                return self._play(self._render(key, STILL_FPS, hold(frame, 2.0)), "text")
+                return self._play(self._render(key, STILL_FPS, hold(frame, 2.0)), "text", keep)
 
             def scrolling() -> Iterable[Any]:
                 strip = text_strip(text, color, background, scale=MOTION_SCALE)
                 return scroll_frames(strip, speed=SCROLL_SPEED, fps=MOTION_FPS, scale=MOTION_SCALE)
 
-            return self._play_moving({**key, "scroll": 1}, "scrolling text", scrolling)
+            return self._play_moving({**key, "scroll": 1}, "scrolling text", scrolling, keep)
         if "image" in cmd:
-            return self._play(self.render_images([cmd["image"]], 2.0, background), "image")
+            return self._play(self.render_images([cmd["image"]], 2.0, background), "image", keep)
         if "images" in cmd:
             images = cmd["images"]
             if not isinstance(images, (list, tuple)):
                 raise ValueError("images must be a list of base64 images")
-            return self._play(self.render_images(list(images), seconds, background), "images")
+            return self._play(self.render_images(list(images), seconds, background), "images", keep)
         if "video" in cmd:
-            return self._play(self.save_video(cmd["video"]), "video")
+            return self._play(self.save_video(cmd["video"]), "video", keep)
         if "file" in cmd:
             path = str(cmd["file"])
             if not os.path.isfile(path):
                 raise ValueError(f"no file {path} on the speech box")
-            return self._play(path, "file")
+            return self._play(path, "file", keep)
         if cmd.get("logo"):
-            return self._play_moving({"logo": 1}, "logo", lambda: logo_frames(scale=MOTION_SCALE))
+            return self._play_moving({"logo": 1}, "logo", lambda: logo_frames(scale=MOTION_SCALE), keep)
         if cmd.get("reset"):
             return self._play(BOOT_VIDEO, "reset")
         raise ValueError("send one of text, image, images, video, file, logo or reset (or status)")
@@ -582,6 +718,8 @@ class G2Face(Generic, EasyResource):
         out = self.mpv.status()
         with self._state_lock:
             out["rendering"] = self._rendering
+            out["kept"] = self._kept
+            out["keeping_paused"] = time.monotonic() < self._paused_until
         return out
 
     async def do_command(self, command: Mapping[str, ValueTypes], *, timeout: Optional[float] = None, **kwargs) -> Mapping[str, ValueTypes]:
