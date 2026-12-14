@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import itertools
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ class FakeMpv:
         self.path = path
         self.commands = []
         self.watchers = []
+        self.faces = []  # faces made on this player, stopped when the test ends
         self.props = {"path": "/dev/shm/boot_video.mp4", "time-pos": 1.5, "duration": 10.0, "loop-file": "inf"}
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(path)
@@ -77,13 +79,18 @@ class FakeMpv:
         self.server.close()
 
 
+_sockets = itertools.count()
+
+
 @pytest.fixture
 def mpv(tmp_path, monkeypatch):
     monkeypatch.setenv("VIAM_MODULE_DATA", str(tmp_path))
-    # unix socket paths are short-limited, so not under tmp_path
-    path = f"/tmp/fake-mpv-{os.getpid()}-{id(tmp_path)}.sock"
+    # unix socket paths are short-limited, so not under tmp_path; numbered, since an id() can be reused by a later test
+    path = f"/tmp/fake-mpv-{os.getpid()}-{next(_sockets)}.sock"
     fake = FakeMpv(path)
     yield fake
+    for f in fake.faces:
+        f._stop.set()  # a face left watching would find a later test's player and put its own face back there
     fake.close()
     os.remove(path)
 
@@ -95,7 +102,9 @@ def b64_image(size=(64, 32), color=(255, 0, 0), fmt="PNG"):
 
 
 def make_face(mpv):
-    return face.G2Face("face", mpv=face.Mpv(mpv.path))
+    f = face.G2Face("face", mpv=face.Mpv(mpv.path))
+    mpv.faces.append(f)
+    return f
 
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
@@ -218,6 +227,24 @@ async def wait_for(cond, seconds=3.0):
     return cond()
 
 
+async def make_watching_face(mpv, monkeypatch):
+    """A face whose watcher has already handled the player's starting file (AgiBot's boot video).
+
+    Otherwise that first change can arrive after the test chooses a face and count as AgiBot putting its own back.
+    """
+    seen = []
+    handle = face.G2Face._on_player_path
+
+    def spy(self, now):
+        handle(self, now)
+        seen.append(now)
+
+    monkeypatch.setattr(face.G2Face, "_on_player_path", spy)
+    f = make_face(mpv)
+    assert await wait_for(lambda: seen)
+    return f
+
+
 @pytest.fixture
 def clip(tmp_path):
     def make(name):
@@ -228,9 +255,9 @@ def clip(tmp_path):
     return make
 
 
-async def test_face_comes_back_after_charging(mpv, clip):
+async def test_face_comes_back_after_charging(mpv, clip, monkeypatch):
     """Plugging in: AgiBot plays its charging video, then its idle face; ours goes back up after that."""
-    f = make_face(mpv)
+    f = await make_watching_face(mpv, monkeypatch)
     ours = clip("bleep.mp4")
     await f.do_command({"file": ours})
     assert await wait_for(lambda: mpv.watchers)
@@ -243,8 +270,8 @@ async def test_face_comes_back_after_charging(mpv, clip):
     await f.close()
 
 
-async def test_reset_stops_keeping(mpv, clip):
-    f = make_face(mpv)
+async def test_reset_stops_keeping(mpv, clip, monkeypatch):
+    f = await make_watching_face(mpv, monkeypatch)
     await f.do_command({"file": clip("zip.mp4")})
     await f.do_command({"reset": True})
     assert await wait_for(lambda: mpv.watchers)
@@ -255,8 +282,8 @@ async def test_reset_stops_keeping(mpv, clip):
     await f.close()
 
 
-async def test_keep_false_shows_once(mpv, clip):
-    f = make_face(mpv)
+async def test_keep_false_shows_once(mpv, clip, monkeypatch):
+    f = await make_watching_face(mpv, monkeypatch)
     ours, once = clip("puff.mp4"), clip("hello.mp4")
     await f.do_command({"file": ours})
     await f.do_command({"file": once, "keep": False})
@@ -278,8 +305,8 @@ async def test_kept_face_survives_a_restart(mpv, clip):
     await second.close()
 
 
-async def test_a_deleted_face_is_not_kept(mpv, clip):
-    f = make_face(mpv)
+async def test_a_deleted_face_is_not_kept(mpv, clip, monkeypatch):
+    f = await make_watching_face(mpv, monkeypatch)
     ours = clip("gone.mp4")
     await f.do_command({"file": ours})
     os.remove(ours)
@@ -293,7 +320,7 @@ async def test_a_deleted_face_is_not_kept(mpv, clip):
 
 async def test_stops_fighting_agibot(mpv, clip, monkeypatch):
     monkeypatch.setattr(face, "MAX_RESTORES", 2)
-    f = make_face(mpv)
+    f = await make_watching_face(mpv, monkeypatch)
     ours = clip("snowman.mp4")
     await f.do_command({"file": ours})
     assert await wait_for(lambda: mpv.watchers)
