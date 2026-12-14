@@ -181,10 +181,35 @@ world
     │   │   └── gripper-left   claw center, about 130 mm past the wrist (approximate)
     │   ├── arm-right
     │   │   └── gripper-right
-    │   └── head         torso → head_pitch_link, where the head cameras mount
+    │   ├── head         torso → head_pitch_link, where the head cameras mount
+    │   │   ├── camera-head-color   RGB-D camera, its optical frame (+Z out of the lens)
+    │   │   └── camera-head-depth   same mount
+    │   ├── lidar        chest lidar, on the torso
+    │   └── imu          the torso IMU
     ├── leg-left         pelvis → left ankle
-    └── leg-right
+    ├── leg-right
+    └── leg-odometry     the pelvis, facing the way base_link does
 ```
+
+The sensor mounts are AgiBot's, from the X2 Ultra -N description (v1.4.0): `lidar_chest_front_joint`
+and `imu_in_torso_joint` on `torso_link`, and `rgbd_head_front_joint` on `head_pitch_link`, the links
+the waist and head chains end at, so the lidar and IMU move with the waist and the cameras with the
+head. The description has one mount for the RGB-D camera, which the color and depth components
+share. On an X2 Ultra (v1.3.0) the lidar mount is the same and the RGB-D mount is within 3 mm of it.
+
+The lidar is mounted on its side: the description turns its frame -90° about the forward axis, so its
+own +Y points down and +Z to the left. Its point clouds are in that frame; its images are drawn in the
+torso's axes.
+
+Checked on an X2 Ultra -N standing still: with these frames the floor in the lidar's cloud is flat in
+`base`, and the lidar sees about 100° side to side and 114° up and down, with no floor closer than
+about 0.7 m in front. The floor comes out tilted about 4.5° because the standing robot leans forward
+that much; the torso IMU and the lidar's own IMU measure the same lean. `base` is not tied to gravity,
+so a consumer that needs level clouds has to level them with an IMU.
+
+The `imu` component reads the `torso` topic, taken to be the description's torso IMU: on that robot
+its gravity, placed on `torso_link`, matched the floor the lidar saw (4.6° against 4.5° of lean; 3.3°
+if it were on the pelvis). Which IMU the `chest` topic reads is not documented, so it has no frame.
 
 ## Kinematics
 

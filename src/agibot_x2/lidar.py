@@ -18,6 +18,10 @@ from agibot_g2.lidar import _fields, _records, lidar_images, to_pcd, to_points
 from . import ros
 
 TOPIC = "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
+# The lidar is mounted on its side: AgiBot's description turns its frame -90 degrees about the
+# forward axis, so its +Y points down and +Z to the left. This takes its points to the torso's axes
+# (+X forward, +Y left, +Z up), which the images are drawn in. Point clouds stay in the lidar's frame.
+TO_TORSO = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
 TYPE = "sensor_msgs/msg/PointCloud2"
 
 # The lidar stamps each point with the nanoseconds since its scan began.
@@ -134,7 +138,7 @@ class X2Lidar(Camera, EasyResource):
         **kwargs,
     ) -> Tuple[List[NamedImage], ResponseMetadata]:
         cloud = await self._latest()
-        images = await lidar_images(cloud, "chest", filter_source_names, self.image_size_px, self.image_range_m)
+        images = await lidar_images(cloud, "chest", filter_source_names, self.image_size_px, self.image_range_m, turn=TO_TORSO)
         return images, ResponseMetadata()
 
     async def get_properties(self, *, timeout: Optional[float] = None, **kwargs) -> Camera.Properties:

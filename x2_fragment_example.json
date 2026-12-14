@@ -130,6 +130,23 @@
       "model": "viam:agibot:x2-camera",
       "attributes": {
         "camera": "rgbd_color"
+      },
+      "frame": {
+        "parent": "head",
+        "translation": {
+          "x": 57.64,
+          "y": -13.75,
+          "z": -48.37
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.766044,
+            "y": 0,
+            "z": -0.642788,
+            "th": 90
+          }
+        }
       }
     },
     {
@@ -138,13 +155,47 @@
       "model": "viam:agibot:x2-camera",
       "attributes": {
         "camera": "rgbd_depth"
+      },
+      "frame": {
+        "parent": "head",
+        "translation": {
+          "x": 57.64,
+          "y": -13.75,
+          "z": -48.37
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.766044,
+            "y": 0,
+            "z": -0.642788,
+            "th": 90
+          }
+        }
       }
     },
     {
       "name": "lidar",
       "api": "rdk:component:camera",
       "model": "viam:agibot:x2-lidar",
-      "attributes": {}
+      "attributes": {},
+      "frame": {
+        "parent": "waist",
+        "translation": {
+          "x": 102.63,
+          "y": 0,
+          "z": 181.58
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 1,
+            "z": 0,
+            "th": -90
+          }
+        }
+      }
     },
     {
       "name": "imu",
@@ -152,6 +203,28 @@
       "model": "viam:agibot:x2-movementsensor",
       "attributes": {
         "imu": "torso"
+      },
+      "frame": {
+        "parent": "waist",
+        "translation": {
+          "x": -24.88,
+          "y": 1.94,
+          "z": 107.52
+        }
+      }
+    },
+    {
+      "name": "leg-odometry",
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:x2-leg-odometry",
+      "attributes": {},
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 0,
+          "y": 0,
+          "z": 640
+        }
       }
     },
     {

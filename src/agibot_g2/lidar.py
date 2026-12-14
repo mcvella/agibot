@@ -285,14 +285,28 @@ def project(points: np.ndarray, projection: str, size_px: int = 640, range_m: fl
     raise ValueError(f"projection must be one of {PROJECTIONS}, got {projection!r}")
 
 
-async def lidar_images(cloud: Any, source: str, filter_source_names: Optional[Sequence[str]], size_px: int, range_m: float):
-    """GetImages for a lidar: one JPEG per projection, named ``<source>-top`` and ``<source>-panorama``."""
+async def lidar_images(
+    cloud: Any,
+    source: str,
+    filter_source_names: Optional[Sequence[str]],
+    size_px: int,
+    range_m: float,
+    turn: Optional[np.ndarray] = None,
+):
+    """GetImages for a lidar: one JPEG per projection, named ``<source>-top`` and ``<source>-panorama``.
+
+    ``turn`` (3x3) takes the lidar's axes to ones with +x forward, +y left and +z up, for a lidar that
+    is not mounted upright; the images are drawn in those.
+    """
     wanted = [p for p in PROJECTIONS if not filter_source_names or f"{source}-{p}" in filter_source_names]
     if not wanted:
         return []
 
     def work():
         points, _ = to_points(cloud)
+        if turn is not None:
+            points = points.copy()
+            points[:, :3] = points[:, :3] @ np.asarray(turn, dtype=points.dtype).T
         return [NamedImage(f"{source}-{p}", project(points, p, size_px, range_m), CameraMimeType.JPEG) for p in wanted]
 
     return await asyncio.to_thread(work)

@@ -4,6 +4,7 @@ import math
 import struct
 
 import fake_ros
+import numpy as np
 import pytest
 from fake_ros import Bag
 from PIL import Image
@@ -346,6 +347,36 @@ async def test_lidar(x2ros):
     )
     pcd, mime = await make(lidar.X2Lidar).get_point_cloud()
     assert mime == CameraMimeType.PCD and b"POINTS 1" in pcd
+
+
+async def test_lidar_images_are_drawn_in_the_torso_axes(x2ros):
+    # In the lidar's own frame, which is on its side: 3 m ahead is +X, 3 m to the left is +Z, and the
+    # floor 2 m ahead and 1 m down is +Y.
+    fields = [Bag(name=n, offset=4 * i, datatype=7, count=1) for i, n in enumerate(["x", "y", "z", "intensity"])]
+    pts = [(3.0, 0.0, 0.0), (0.0, 0.0, 3.0), (2.0, 1.0, 0.0)]
+    data = b"".join(struct.pack("<4f", x, y, z, 1.0) for x, y, z in pts)
+    x2ros.messages[lidar.TOPIC] = Bag(
+        fields=fields,
+        point_step=16,
+        width=len(pts),
+        height=1,
+        row_step=16 * len(pts),
+        data=data,
+        is_bigendian=False,
+        header=Bag(frame_id="lidar"),
+    )
+    lid = make(lidar.X2Lidar, image_size_px=200, image_range_m=10)
+    images, _ = await lid.get_images(filter_source_names=["chest-top"])
+    top = np.asarray(Image.open(io.BytesIO(images[0].data))).astype(int)
+
+    def lit(row, col):
+        return top[row - 1 : row + 2, col - 1 : col + 2].sum() > 100
+
+    # 10 m over 100 px: ahead lands 30 px above the center, the left point 30 px left of it, and the
+    # floor point 20 px above it, straight ahead. In the lidar's own axes the left point would sit on
+    # the center and the floor point 10 px left of straight ahead.
+    assert lit(70, 100) and lit(100, 70) and lit(80, 100)
+    assert not lit(80, 90)
 
 
 async def test_lidar_point_times(x2ros):
