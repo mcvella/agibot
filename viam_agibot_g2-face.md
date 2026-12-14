@@ -32,8 +32,10 @@ Send one of these. Each one replaces what the face shows and loops until somethi
 | `{"video": "<base64 mp4>"}` | A video file you made yourself. Best at 2670x1200 H.264. |
 | `{"file": "/path/on/speech/box.mp4"}` | A video already on the speech box. |
 | `{"logo": true}` | The Viam logo dancing, then scrolling. |
-| `{"reset": true}` | AgiBot's own face again (`/dev/shm/boot_video.mp4`). |
-| `{"status": true}` | What's playing now (`path`, `time_pos`, `duration`, `loop_file`), and `rendering`: what is still being rendered, if anything. |
+| `{"reset": true}` | AgiBot's own face again (`/dev/shm/boot_video.mp4`), and stops keeping a face (see below). |
+| `{"status": true}` | What's playing now (`path`, `time_pos`, `duration`, `loop_file`), `rendering`: what is still being rendered, if anything, and `kept` / `keeping_paused` (see below). |
+
+Add `"keep": false` to any of the shows to show it once without keeping it (see [Keeping the face on screen](#keeping-the-face-on-screen)).
 
 Rendered videos are kept in the module's data directory (the newest five), so showing the same thing again starts
 right away. Text and images render in about a second and the answer comes once they play. Scrolling text and the
@@ -41,4 +43,20 @@ logo move every frame, so they render at half size (mpv scales them up) in the b
 as `{"rendering": true, "kind": "...", "file": "..."}`, and the video plays when it's ready (on the speech box, about 20 seconds for the logo and 35 for a
 long sentence), unless something else was shown in the meantime. `{"status": true}` says what is still rendering.
 
-AgiBot's own software can replace the video, for example when it shows its own face at startup.
+## Keeping the face on screen
+
+AgiBot's own software plays its videos on the same player: a charging animation when the robot is plugged in,
+low power, listening, speaking and so on. After each one it goes back to its idle face (`default.mp4`), and after
+a restart of its player, to its boot face. The component watches the player and, when AgiBot goes back to its idle
+or boot face, shows the face you chose again. AgiBot's own states still show first: plugging in plays the charging
+animation for about five seconds, then your face comes back.
+
+- Every show keeps its face, and the choice is saved, so it comes back after a restart of the module or the robot.
+- `"keep": false` on any show (for example `{"text": "Back in 5 minutes", "keep": false}`) shows it once; the kept
+  face comes back the next time AgiBot goes back to its idle face.
+- `{"reset": true}` stops keeping a face and leaves the face to AgiBot's software.
+- If AgiBot's software puts its own face back more than five times in a minute, the component leaves it for five
+  minutes rather than fight it. Showing a face again starts keeping it again.
+- `{"status": true}` also answers `kept` (the face being kept, or `null`) and `keeping_paused`.
+
+The component holds one connection to mpv and is told about each change (`observe_property`); it does not poll.
