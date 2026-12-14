@@ -1,7 +1,11 @@
 import os
+import sys
 import threading
+import time
 
-from agibot_x2.stdout_limit import LineLimiter, forward_limited
+import pytest
+
+from agibot_x2.stdout_limit import PIPE_SIZE, LineLimiter, forward_limited, grow_pipe, pipe_size
 
 FRAG = (
     "2026-12-08 18:19:{s:02d}.019 [Warning] [47375] [RTPS_MSG_IN] (ID:28147252697{s:04d}) "
@@ -78,3 +82,52 @@ def test_forward_limited_copies_through_a_pipe():
         got += chunk
     lines = got.decode().splitlines()
     assert lines == [FRAG.format(s=0), FRAG.format(s=1), "module started", "no newline at the end"]
+
+
+def _read_all(fd):
+    got = b""
+    while chunk := os.read(fd, 65536):
+        got += chunk
+    return got
+
+
+@pytest.mark.parametrize("grown", [True, False], ids=["grown pipe", "64 KiB pipe"])
+def test_forward_limited_keeps_up_with_a_flood(grown):
+    # The DDS library prints from a thread of its own and queues lines for it without limit, so
+    # whatever the pipe can't take piles up in the module's memory. One 64 KiB read every 50 ms
+    # carries 1.3 MB/s at most, and the X2's flood came faster than that.
+    src_r, src_w = os.pipe()
+    dst_r, dst_w = os.pipe()
+    if grown:
+        grow_pipe(src_w)
+    t = threading.Thread(target=forward_limited, args=(src_r, dst_w, LineLimiter(burst=1, window=60)))
+    t.start()
+    block = "".join(FRAG.format(s=i % 60) + "\n" for i in range(200)).encode()
+    total = 8 * 1024 * 1024
+    start = time.monotonic()
+    sent = 0
+    while sent < total:
+        # blocks whenever the pipe is full, as the library's logging thread does
+        view = memoryview(block)
+        while view:
+            view = view[os.write(src_w, view) :]
+        sent += len(block)
+    elapsed = time.monotonic() - start
+    os.close(src_w)
+    t.join(timeout=10)
+    assert not t.is_alive()
+    os.close(dst_w)
+    # at one 64 KiB read every 50 ms, 8 MiB takes 6.4 s
+    assert elapsed < 3.0, f"writing 8 MiB took {elapsed:.1f} s"
+    assert _read_all(dst_r).decode().splitlines() == [FRAG.format(s=0)]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux lets a pipe grow")
+def test_the_pipe_grows_to_a_mebibyte():
+    r, w = os.pipe()
+    try:
+        assert grow_pipe(w) >= PIPE_SIZE
+        assert pipe_size(r) >= PIPE_SIZE
+    finally:
+        os.close(r)
+        os.close(w)

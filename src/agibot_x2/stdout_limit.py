@@ -1,19 +1,35 @@
 """Keeps a native library from flooding the module's stdout with one repeated line.
 
 viam-server logs every line a module prints. The X2's DDS library prints a warning for each piece
-of a large message from a publisher it has not discovered, hundreds of lines a second on a running
+of a large message from a publisher it has not discovered, thousands of lines a second on a running
 robot. Writing those down kept the machine's logging busy and pushed real lines out of the cloud logs.
 
 The library writes to file descriptor 1 from C++, so Python's logging can't filter it. We put a
 pipe in the way instead: everything written to stdout, by Python or by a library, goes through a
 thread that lets the first few lines of each kind through and counts the rest.
+
+That thread has to keep up with the flood. The library prints from a logging thread of its own and
+queues lines for it without limit: when the pipe is full that thread waits, and the queue grows. On
+one X2 the flood came faster than one 64 KiB read every 50 ms could carry, and the module grew by
+about 110 MB a minute until the machine ran short of memory.
 """
 
+import fcntl
 import os
 import select
+import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
+
+# Linux lets a pipe hold up to /proc/sys/fs/pipe-max-size, 1 MiB unless raised, instead of 64 KiB.
+PIPE_SIZE = 1 << 20
+_SMALL_PIPE = 65536
+_F_SETPIPE_SZ = getattr(fcntl, "F_SETPIPE_SZ", 1031)
+_F_GETPIPE_SZ = getattr(fcntl, "F_GETPIPE_SZ", 1032)
+
+# How long the reader lets lines gather in a pipe of PIPE_SIZE before it takes them.
+PAUSE_S = 0.05
 
 # Digits are what differ between two lines that say the same thing: a time, a process id, a
 # counter. Taking them out is done by the C code behind str.translate, since this runs for every
@@ -71,9 +87,36 @@ class LineLimiter:
         return [f"held back {seen - self.burst} more lines like this one in {self.window:.0f}s: {held}"]
 
 
+def pipe_size(fd: int) -> int:
+    """How many bytes the pipe behind ``fd`` holds."""
+    if sys.platform.startswith("linux"):
+        try:
+            return fcntl.fcntl(fd, _F_GETPIPE_SZ)
+        except OSError:
+            pass
+    return _SMALL_PIPE
+
+
+def grow_pipe(fd: int, size: int = PIPE_SIZE) -> int:
+    """Have the pipe behind ``fd`` hold ``size`` bytes where the system allows it; returns what it holds."""
+    if sys.platform.startswith("linux"):
+        try:
+            fcntl.fcntl(fd, _F_SETPIPE_SZ, size)
+        except OSError:
+            pass  # past pipe-max-size, or past this user's share of pipe memory
+    return pipe_size(fd)
+
+
 def forward_limited(read_fd: int, write_fd: int, limiter: Optional[LineLimiter] = None) -> None:
     """Copy lines from ``read_fd`` to ``write_fd`` through a limiter until ``read_fd`` closes."""
     limiter = limiter or LineLimiter()
+    capacity = pipe_size(read_fd)
+    # In a flood a line arrives every fraction of a millisecond. Waking for each one means taking
+    # the interpreter from the threads that serve requests that often, so we let lines gather and
+    # take them together. That is only safe while the pipe holds what arrives in the meantime: a
+    # full pipe makes the writer wait, and the DDS library's queue grow. A 1 MiB pipe holds 50 ms
+    # of 20 MB/s; a pipe that could not be grown gets a pause as much shorter as it is smaller.
+    pause = PAUSE_S * min(1.0, capacity / PIPE_SIZE)
     pending = b""
 
     def emit(lines: List[str]) -> None:
@@ -83,19 +126,18 @@ def forward_limited(read_fd: int, write_fd: int, limiter: Optional[LineLimiter] 
     while True:
         # the timeout is what gets a count printed after a flood has stopped
         ready, _, _ = select.select([read_fd], [], [], 5.0)
-        now = time.monotonic()
+        chunk = b""
         if ready:
-            # in a flood a line arrives every millisecond or so. Waking for each one means taking
-            # the interpreter from the threads that serve requests that often, so we let a few
-            # arrive and take them together. The pipe holds far more than builds up in this time.
-            time.sleep(0.05)
-            chunk = os.read(read_fd, 65536)
+            time.sleep(pause)
+            # a read from a pipe returns all it holds, up to the size asked for
+            chunk = os.read(read_fd, capacity)
             if not chunk:
                 break
-            pending += chunk
-            *lines, pending = pending.split(b"\n")
-            for raw in lines:
-                emit(limiter.feed(raw.decode("utf-8", "replace"), now))
+        now = time.monotonic()
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for raw in lines:
+            emit(limiter.feed(raw.decode("utf-8", "replace"), now))
         emit(limiter.flush(now))
     if pending:
         emit(limiter.feed(pending.decode("utf-8", "replace"), time.monotonic()))
@@ -117,6 +159,7 @@ def limit_stdout() -> bool:
             return False
         real = os.dup(1)
         read_fd, write_fd = os.pipe()
+        grow_pipe(write_fd)
         os.dup2(write_fd, 1)
         os.close(write_fd)
 
