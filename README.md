@@ -156,7 +156,7 @@ AgiBot warns against starting many ROS nodes at once while the robot is standing
 pulling raw camera streams across computers.
 
 The robot's DDS library prints a warning for every piece of a large message from a publisher it has not
-discovered, hundreds of lines a second on a running X2, and viam-server logs each line a module prints.
+discovered, thousands of lines a second on a running X2, and viam-server logs each line a module prints.
 The module therefore lets the first three lines of a kind through each minute and reports how many more
 it held back. Set `"AIMDK_STDOUT": "all"` in the module's `env` to see every line.
 
