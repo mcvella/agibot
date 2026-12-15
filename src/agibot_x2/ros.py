@@ -53,6 +53,14 @@ class RclpyBackend:
         # before the first participant exists, since the DDS library starts printing with it
         if stdout_limit.limit_stdout():
             LOGGER.info("repeated lines on stdout are held back to a few a minute; set AIMDK_STDOUT=all to see them all")
+            if sys.platform.startswith("linux") and stdout_limit.pipe_bytes < stdout_limit.PIPE_SIZE:
+                LOGGER.warning(
+                    "the stdout pipe holds %d KiB, not %d: Linux would not grow it (fs.pipe-max-size, or this "
+                    "user's pipe memory). The limiter reads it more often instead; if the module's memory grows "
+                    "while the DDS library floods stdout, this is why",
+                    stdout_limit.pipe_bytes // 1024,
+                    stdout_limit.PIPE_SIZE // 1024,
+                )
         node_name = os.environ.get("AIMDK_NODE_NAME", NODE_NAME)
         # From X2 firmware v1.2 PC1 runs a Fast DDS discovery server and its nodes only
         # discover through it (ROS_DISCOVERY_SERVER), while PC2's sensor apps (cameras,

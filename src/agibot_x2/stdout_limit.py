@@ -103,7 +103,7 @@ def grow_pipe(fd: int, size: int = PIPE_SIZE) -> int:
         try:
             fcntl.fcntl(fd, _F_SETPIPE_SZ, size)
         except OSError:
-            pass  # past pipe-max-size, or past this user's share of pipe memory
+            pass  # past pipe-max-size, or past this user's share of pipe memory: the caller sees the size
     return pipe_size(fd)
 
 
@@ -145,6 +145,9 @@ def forward_limited(read_fd: int, write_fd: int, limiter: Optional[LineLimiter] 
 
 _started = False
 _lock = threading.Lock()
+# What the pipe in front of stdout holds, once limit_stdout has made it: less than PIPE_SIZE where
+# Linux wouldn't grow it. The reader then wakes more often to keep up.
+pipe_bytes = 0
 
 
 def limit_stdout() -> bool:
@@ -153,13 +156,13 @@ def limit_stdout() -> bool:
     Set ``AIMDK_STDOUT=all`` on the module to leave stdout alone, for when the repeated lines are
     the thing being looked at.
     """
-    global _started
+    global _started, pipe_bytes
     with _lock:
         if _started or os.environ.get("AIMDK_STDOUT", "").lower() == "all":
             return False
         real = os.dup(1)
         read_fd, write_fd = os.pipe()
-        grow_pipe(write_fd)
+        pipe_bytes = grow_pipe(write_fd)
         os.dup2(write_fd, 1)
         os.close(write_fd)
 

@@ -158,9 +158,7 @@ pulling raw camera streams across computers.
 The robot's DDS library prints a warning for every piece of a large message from a publisher it has not
 discovered, thousands of lines a second on a running X2, and viam-server logs each line a module prints.
 The module therefore lets the first three lines of a kind through each minute and reports how many more
-it held back. Set `"AIMDK_STDOUT": "all"` in the module's `env` to see every line. The library keeps the
-lines it has not printed yet in memory, so the module reads them through a 1 MiB pipe as fast as they
-come: read 64 KiB at a time every 50 ms, they grew one X2's module by about 110 MB a minute.
+it held back. Set `"AIMDK_STDOUT": "all"` in the module's `env` to see every line.
 
 ## Motion modes and safety
 
