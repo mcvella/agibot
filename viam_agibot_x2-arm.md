@@ -27,7 +27,8 @@ switching to a mode other than `UPPERBODY_REMOTE_SPLIT`/`HEAD_ONLY` through it, 
 
 `move_through_joint_positions` honors `max_vel_degs_per_sec` and `max_vel_degs_per_sec_joints`.
 `move_to_position` is not supported directly: use the motion service, which plans with these
-kinematics.
+kinematics. The waist, arm and head chains carry a collision box per link (the legs none), so plans
+keep the arms off the trunk.
 
 ## Configuration
 

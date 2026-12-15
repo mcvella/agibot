@@ -220,6 +220,13 @@ chain per model by `tools/extract_chain.py` (`make x2-kinematics`). See
 nameplate on the back of the robot's neck: `ultra` for "X2 Ultra", `ultra_n` for "X2 Ultra -N" (the
 default) and `edu` for "X2 EDU".
 
+The descriptions collide with meshes, which aren't vendored, so the waist, arm and head chains carry
+one collision box per link instead, sized from the meshes' bounds in `tools/x2_geometry.json`. The
+waist draws the trunk (pelvis, belly and chest). The chest box stops 12.6 mm behind the chest lidar,
+which is flush with the shell: a box that held the lidar couldn't block it, so a consumer that works
+out what the lidar can see (navigation's robot body, say) would lose the shadow the chest casts
+behind it. The legs have no boxes (see the Makefile).
+
 # Development
 
 ```

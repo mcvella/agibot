@@ -26,12 +26,16 @@ kinematics:
 X2_URDF := third_party/agibot_x2_urdf
 X2_KIN := src/agibot_x2/urdf
 EXTRACT := python3 tools/extract_chain.py
+# The legs get no boxes: they never block the chest lidar, and a foot that swings past the base's
+# footprint at each step would make a navigation service that keeps the body clear of obstacles
+# (viam-labs:nav-stack's robot_body) see the robot grow and shrink as it walks.
+X2_EXTRACT := $(EXTRACT) --geometry tools/x2_geometry.json
 
 # $(call x2_chains,variant,source urdf)
 define x2_chains
-	$(EXTRACT) $(2) torso_link left_wrist_roll_link x2_$(1)_left_arm $(X2_KIN)/x2_$(1)_left_arm.urdf
-	$(EXTRACT) $(2) torso_link right_wrist_roll_link x2_$(1)_right_arm $(X2_KIN)/x2_$(1)_right_arm.urdf
-	$(EXTRACT) $(2) pelvis torso_link x2_$(1)_waist $(X2_KIN)/x2_$(1)_waist.urdf
+	$(X2_EXTRACT) $(2) torso_link left_wrist_roll_link x2_$(1)_left_arm $(X2_KIN)/x2_$(1)_left_arm.urdf
+	$(X2_EXTRACT) $(2) torso_link right_wrist_roll_link x2_$(1)_right_arm $(X2_KIN)/x2_$(1)_right_arm.urdf
+	$(X2_EXTRACT) $(2) pelvis torso_link x2_$(1)_waist $(X2_KIN)/x2_$(1)_waist.urdf
 	$(EXTRACT) $(2) pelvis left_ankle_roll_link x2_$(1)_left_leg $(X2_KIN)/x2_$(1)_left_leg.urdf
 	$(EXTRACT) $(2) pelvis right_ankle_roll_link x2_$(1)_right_leg $(X2_KIN)/x2_$(1)_right_leg.urdf
 endef
@@ -39,8 +43,8 @@ endef
 x2-kinematics:
 	$(call x2_chains,ultra,$(X2_URDF)/v1.3.0/x2_ultra.urdf)
 	$(call x2_chains,ultra_n,$(X2_URDF)/v1.4.0/X2-Ultra.urdf)
-	$(EXTRACT) $(X2_URDF)/v1.3.0/x2_ultra.urdf torso_link head_pitch_link x2_ultra_head $(X2_KIN)/x2_ultra_head.urdf head_pitch_joint
-	$(EXTRACT) $(X2_URDF)/v1.4.0/X2-Ultra.urdf torso_link head_pitch_link x2_ultra_n_head $(X2_KIN)/x2_ultra_n_head.urdf
+	$(X2_EXTRACT) $(X2_URDF)/v1.3.0/x2_ultra.urdf torso_link head_pitch_link x2_ultra_head $(X2_KIN)/x2_ultra_head.urdf head_pitch_joint
+	$(X2_EXTRACT) $(X2_URDF)/v1.4.0/X2-Ultra.urdf torso_link head_pitch_link x2_ultra_n_head $(X2_KIN)/x2_ultra_n_head.urdf
 
 clean:
 	rm -rf dist venv
