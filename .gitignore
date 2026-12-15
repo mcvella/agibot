@@ -44,3 +44,6 @@ dist/
 
 # viam module reload
 .VIAM_RELOAD_ARCHIVE.tar.gz
+
+# compiled lidar-inertial odometry library (src/agibot_x2/lio/native/build.sh)
+src/agibot_x2/lio/_lio.*.so

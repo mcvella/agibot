@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from viam.logging import getLogger
 
@@ -188,6 +188,35 @@ class RclpyBackend:
             age = max(0.0, time.time() - received / 1e9) if received else 0.0
             self._latest.store(topic, raw, time.monotonic() - age, source)
 
+    def stream(self, topic: str, type_name: str, depth: int) -> "Stream":
+        """Every message on ``topic``, kept until :meth:`Stream.take_all` (up to ``depth``).
+
+        For a consumer that needs each message and not only the newest (lidar-inertial
+        odometry needs every IMU sample). The subscriptions are on nodes no executor spins,
+        like the on-demand readers: no Python runs per message, and a reader takes them in
+        bulk. One per discovery context, so a topic is seen wherever it is published.
+        """
+        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+        with self._lock:
+            if not hasattr(self, "_stream_nodes"):
+                name = os.environ.get("AIMDK_NODE_NAME", NODE_NAME)
+                nodes = [self._rclpy.create_node(name + "_stream")]
+                if self._local_node is not None:
+                    nodes.append(self._rclpy.create_node(name + "_local_stream", context=self._local_node.context))
+                self._stream_nodes = nodes
+            nodes = list(self._stream_nodes)
+        cls = self.resolve(type_name)
+        qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=int(depth),
+        )
+        subs = [node.create_subscription(cls, topic, lambda _msg: None, qos, raw=True) for node in nodes]
+        LOGGER.info("streaming %s (keeping up to %d messages)", topic, depth)
+        return Stream(topic, cls, subs, self._deserialize)
+
     def latest(self, topic: str) -> Optional[Tuple[Any, float]]:
         cls = self._types.get(topic)
         if cls is None:
@@ -277,6 +306,33 @@ class RclpyBackend:
         raise TimeoutError(f"no answer from {service} after {attempts} tries")
 
 
+class Stream:
+    """A topic's messages as they arrived, taken in bulk (see ``RclpyBackend.stream``)."""
+
+    def __init__(self, topic: str, cls: Any, subs: list, deserialize: Callable[[Any, Any], Any]):
+        self.topic = topic
+        self._cls = cls
+        self._subs = subs
+        self._deserialize = deserialize
+        self._lock = threading.Lock()
+
+    def take_all(self, limit: int = 10000) -> List[Tuple[Any, float]]:
+        """``(message, wall-clock arrival seconds)`` for every message since the last call, oldest first."""
+        out: List[Tuple[Any, float]] = []
+        with self._lock:
+            for sub in self._subs:
+                while len(out) < limit:
+                    with sub.handle:
+                        got = sub.handle.take_message(sub.msg_type, True)
+                    if got is None:
+                        break
+                    raw, info = got
+                    received = int(info.get("received_timestamp", 0) or 0) / 1e9
+                    out.append((self._deserialize(raw, self._cls), received))
+        out.sort(key=lambda m: m[1])
+        return out
+
+
 def _stamp_request(backend: Any, request: Any) -> None:
     for path in (("request", "header"), ("header",)):
         obj = request
@@ -350,6 +406,11 @@ def measure(seconds: float) -> Dict[str, Any]:
 
 def publish(topic: str, type_name: str, msg: Any) -> None:
     backend().publish(topic, type_name, msg)
+
+
+def stream(topic: str, type_name: str, depth: int = 100) -> Any:
+    """Every message on ``topic`` until taken (``.take_all()``), not only the newest."""
+    return backend().stream(topic, type_name, depth)
 
 
 def stamp(header: Any) -> None:

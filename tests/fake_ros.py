@@ -37,11 +37,32 @@ def common_state(mode):
     )
 
 
+class FakeStream:
+    """Messages pushed by a test, taken in bulk like ``ros.Stream``; the oldest beyond ``depth`` are lost."""
+
+    def __init__(self, topic, depth):
+        self.topic = topic
+        self.depth = depth
+        self.pending = []
+        self.lock = threading.Lock()
+
+    def push(self, msg, received=None):
+        with self.lock:
+            self.pending.append((msg, time.time() if received is None else received))
+            del self.pending[: max(0, len(self.pending) - self.depth)]
+
+    def take_all(self, limit=10000):
+        with self.lock:
+            out, self.pending = self.pending[:limit], self.pending[limit:]
+        return out
+
+
 class FakeRos:
     def __init__(self):
         self.lock = threading.Lock()
         self.messages = {}
         self.subscribed = set()
+        self.streams = {}
         self.published = []
         self.calls = []
         self.services = {}
@@ -116,6 +137,12 @@ class FakeRos:
 
     def subscribe(self, topic, type_name):
         self.subscribed.add(topic)
+
+    def stream(self, topic, type_name, depth=100):
+        st = self.streams.get(topic)
+        if st is None:
+            st = self.streams[topic] = FakeStream(topic, depth)
+        return st
 
     def latest(self, topic):
         with self.lock:

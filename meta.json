@@ -163,6 +163,12 @@
       "short_description": "X2 leg odometry: linear and angular velocity of the pelvis from the joints"
     },
     {
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:x2-lio",
+      "markdown_link": "viam_agibot_x2-lio.md",
+      "short_description": "X2 lidar-inertial odometry from the chest lidar and its IMU (a port of DLIO)"
+    },
+    {
       "api": "rdk:component:power_sensor",
       "model": "viam:agibot:x2-power",
       "markdown_link": "viam_agibot_x2-power.md",
@@ -185,7 +191,7 @@
   "first_run": "",
   "build": {
     "build": "./build.sh",
-    "setup": "",
+    "setup": "./build_setup.sh",
     "path": "dist/archive.tar.gz",
     "arch": [
       "linux/amd64",

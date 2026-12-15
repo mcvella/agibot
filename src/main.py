@@ -17,6 +17,7 @@ from agibot_x2.base import X2Base  # noqa: F401
 from agibot_x2.camera import X2Camera  # noqa: F401
 from agibot_x2.gripper import X2LeftGripper, X2RightGripper  # noqa: F401
 from agibot_x2.lidar import X2Lidar  # noqa: F401
+from agibot_x2.lio_odometry import X2LioOdometry  # noqa: F401
 from agibot_x2.movement_sensor import X2MovementSensor  # noqa: F401
 from agibot_x2.odometry import X2LegOdometry  # noqa: F401
 from agibot_x2.power_sensor import X2PowerSensor  # noqa: F401

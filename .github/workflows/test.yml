@@ -17,4 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements-dev.txt
+      # the lidar-inertial odometry library (src/agibot_x2/lio) needs a C++ compiler and Eigen
+      - run: sudo apt-get update -qq && sudo apt-get install -qy libeigen3-dev
+      - run: src/agibot_x2/lio/native/build.sh
       - run: make lint test
