@@ -1,0 +1,32 @@
+{
+  "_comment": "Collision boxes for the X2 chains, sized from the bounding boxes of AgibotTech/agibot_x2_urdf's link meshes (575cc6b; v1.3.0 and v1.4.0 match to a few mm, so one file serves both). Meters. See tools/extract_chain.py. The trunk (pelvis, belly, chest) is drawn by the waist chain only: the arms and head also start at torso_link, and the legs at the pelvis. The legs get no boxes (see the Makefile).",
+  "min_length": 0.03,
+  "default": {"x": 0.08},
+  "links": {
+    "pelvis": {"chains": ["waist"], "box": {"size": [0.14, 0.17, 0.135], "xyz": [-0.005, 0, 0]}},
+    "waist_yaw_link": {"x": 0.13, "y": 0.13},
+    "waist_pitch_link": {
+      "_comment": "The belly, below the chest box. waist_pitch_link sits where torso_link does, less the waist roll.",
+      "box": {"size": [0.18, 0.2, 0.06], "xyz": [-0.01, 0, 0.03]}
+    },
+    "torso_link": {
+      "_comment": "The chest, shoulder housings left to the arms. Its front face is 12.6 mm behind the chest lidar (x 0.1026, z 0.1816), which is flush with the shell: drawn to the shell, the box would hold the lidar, and something that holds a sensor can't block it, so the shadow the chest casts behind the lidar would be lost. Kept below the head and centered on the lidar's height, so the box stays behind the lidar while the waist leans up to about 6 degrees.",
+      "chains": ["waist"],
+      "box": {"size": [0.22, 0.26, 0.24], "xyz": [-0.02, 0, 0.18]}
+    },
+    "head_yaw_link": {"x": 0.1, "y": 0.11},
+    "head_pitch_link": {"box": {"size": [0.165, 0.145, 0.17]}},
+    "left_shoulder_pitch_link": {"x": 0.07, "y": 0.09},
+    "right_shoulder_pitch_link": {"x": 0.07, "y": 0.09},
+    "left_shoulder_roll_link": {"x": 0.1, "y": 0.086},
+    "right_shoulder_roll_link": {"x": 0.1, "y": 0.086},
+    "left_shoulder_yaw_link": {"x": 0.09, "y": 0.084},
+    "right_shoulder_yaw_link": {"x": 0.09, "y": 0.084},
+    "left_elbow_link": {"x": 0.08, "y": 0.085},
+    "right_elbow_link": {"x": 0.08, "y": 0.085},
+    "left_wrist_yaw_link": {"x": 0.08, "y": 0.088},
+    "right_wrist_yaw_link": {"x": 0.08, "y": 0.088},
+    "left_wrist_roll_link": {"_comment": "The claw.", "box": {"size": [0.1, 0.07, 0.2], "xyz": [0.005, -0.01, -0.09]}},
+    "right_wrist_roll_link": {"_comment": "The claw.", "box": {"size": [0.1, 0.07, 0.2], "xyz": [0.005, 0.01, -0.09]}}
+  }
+}

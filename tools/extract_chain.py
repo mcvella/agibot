@@ -13,9 +13,11 @@ fits, so the boxes are built from the chain itself: a link's box runs from its o
 of the next joint in the chain, with the "x" and "y" sizes SPEC.json gives for that link (or its
 "default"). A link can instead give an explicit "box" ({"size": [x, y, z], "xyz": [...], "rpy":
 [...]}, meters and radians, in the link frame) or "skip": true. The root link gets only an explicit
-box. Segments shorter than "min_length" get no box. SPEC.json's "joint_limits" maps a joint name to
-[lower, upper] to use instead of the source's, for robots whose controller is stricter than the
-description.
+box. Segments shorter than "min_length" get no box. A link's "chains" limits its entry to chains whose
+NAME ends with one of them (elsewhere the link is drawn as if it had no entry), for a link that more
+than one chain carries, so that only one of them draws it. SPEC.json's "joint_limits" maps a joint
+name to [lower, upper] to use instead of the source's, for robots whose controller is stricter than
+the description.
 """
 
 import json
@@ -74,7 +76,10 @@ def extract(src: str, root: str, tip: str, name: str, fixed: tuple = (), geometr
         el = ET.SubElement(out, "link", name=lname)
         if geometry is None:
             continue
-        spec = {**geometry.get("default", {}), **geometry.get("links", {}).get(lname, {})}
+        entry = geometry.get("links", {}).get(lname, {})
+        if "chains" in entry and not any(name.endswith(c) for c in entry["chains"]):
+            entry = {}
+        spec = {**geometry.get("default", {}), **entry}
         if spec.get("skip"):
             continue
         box = spec.get("box")
