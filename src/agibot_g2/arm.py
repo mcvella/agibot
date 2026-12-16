@@ -1,8 +1,8 @@
 """Arm models for the G2: the two 7-DoF arms, the 3-DoF head and the 5-DoF body (waist and legs).
 
-All four read joint states from ``Robot.get_joint_states`` and
-move with ``Robot.joint_control_request`` (``RobotBody`` / ``MotionControl`` in older GDKs). Kinematics come from the
-Genie Sim G2 URDF, split into one chain per model.
+All four read joint states from ``Robot.get_joint_states``, move with ``Robot.joint_control_request``
+(``RobotBody`` / ``MotionControl`` in older GDKs) and stream trajectories with ``Robot.joint_servo_control``
+(see :mod:`servo`). Kinematics come from the Genie Sim G2 URDF, split into one chain per model.
 """
 
 import asyncio
@@ -10,7 +10,7 @@ import math
 import os
 import time
 import uuid
-from typing import Any, AsyncIterator, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, ClassVar, Dict, List, Mapping, Optional, Sequence
 
 from google.protobuf import json_format
 from typing_extensions import Self
@@ -24,7 +24,7 @@ from viam.resource.base import ResourceBase
 from viam.resource.easy_resource import EasyResource
 from viam.utils import ValueTypes, struct_to_dict
 
-from . import gdk
+from . import gdk, servo
 from .kinematics import GLB_CONTENT_TYPE, Chain, matrix_to_quat, quat_to_ov
 
 LOGGER = getLogger(__name__)
@@ -77,31 +77,11 @@ COUPLED_BOUNDS = (
 )
 COMMAND_PERIOD_S = 0.2
 STALL_TIMEOUT_S = 3.0
-# Streamed trajectories: how often a target is sent, how far ahead of "now" it is taken from the
-# trajectory, and how far the joints may be from where the trajectory says before the move fails.
-STREAM_PERIOD_S = 0.05
-STREAM_LOOKAHEAD_S = 0.1
-STREAM_MIN_SPEED_DEGS = 0.5
+# Streamed trajectories: how often the joints are checked against the trajectory, and how far they
+# may be from where it says before the move fails.
+STREAM_CHECK_PERIOD_S = 0.05
 STREAM_MAX_LAG_DEGS = 10.0
 STREAM_START_TOLERANCE_DEGS = 3.0
-
-
-def _interpolate(points: Sequence[Tuple[float, Sequence[float]]], t: float) -> List[float]:
-    """Joint positions at time t along timed points (held at the ends)."""
-    if t <= points[0][0]:
-        return list(points[0][1])
-    if t >= points[-1][0]:
-        return list(points[-1][1])
-    lo, hi = 0, len(points) - 1
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        if points[mid][0] <= t:
-            lo = mid
-        else:
-            hi = mid
-    (t0, a), (t1, b) = points[lo], points[hi]
-    f = (t - t0) / (t1 - t0)
-    return [x + f * (y - x) for x, y in zip(a, b)]
 
 
 class G2JointGroup(Arm, EasyResource, register=False):
@@ -124,6 +104,7 @@ class G2JointGroup(Arm, EasyResource, register=False):
         self.read_only = self.READ_ONLY_DEFAULT
         self._moving = False
         self._move_id = 0
+        self._track: Optional[servo.Track] = None
         self._move_lock = asyncio.Lock()
 
     @classmethod
@@ -287,14 +268,13 @@ class G2JointGroup(Arm, EasyResource, register=False):
                 speed = options.max_vel_degs_per_sec
         return [math.radians(v) for v in (per_joint or [speed] * len(self.joint_names))]
 
-    async def _move_to(self, targets_rad: List[float], speeds_rad: List[float], *, new_move: bool = True) -> None:
+    async def _move_to(self, targets_rad: List[float], speeds_rad: List[float]) -> None:
         if self.read_only:
             raise PermissionError(f"{self.name} is read_only")
         if len(targets_rad) != len(self.joint_names):
             raise ValueError(f"expected {len(self.joint_names)} joint positions, got {len(targets_rad)}")
         targets_rad = self._check_limits(targets_rad)
-        if new_move:
-            self._move_id += 1
+        self._move_id += 1
         my_id = self._move_id
         tol = math.radians(self.tolerance_degs)
         self._moving = True
@@ -356,15 +336,18 @@ class G2JointGroup(Arm, EasyResource, register=False):
     ) -> AsyncIterator[Arm.TrajectoryUpdate]:
         """Follow a timed trajectory as its batches arrive.
 
-        Every STREAM_PERIOD_S this sends the GDK the trajectory's position STREAM_LOOKAHEAD_S ahead,
-        with each joint's speed set so it gets there on time, so the joints move together without
-        stopping at waypoints. When the stream has ended and its last point's time has passed, it
-        settles on the last point like move_to_joint_positions. One update is yielded per batch.
+        The joints are servoed along the trajectory at the GDK's servo rate, together with any other
+        G2 joint group streaming at the same time, so they move without stopping at waypoints. The
+        move fails if the joints fall STREAM_MAX_LAG_DEGS behind, and it ends once the stream has
+        ended, its last point's time has passed and the joints are within tolerance of that point.
+        One update is yielded per batch. Raises NotSupportedError if the GDK has no servo control.
         """
         if self.read_only:
             raise PermissionError(f"{self.name} is read_only")
+        if not servo.supported():
+            raise NotSupportedError("streamed moves need Robot.joint_servo_control, which this GDK lacks")
         n = len(self.joint_names)
-        points: List[Tuple[float, List[float]]] = []
+        points: servo.Points = []
         events: asyncio.Queue = asyncio.Queue()
         ended = asyncio.Event()
         arrived = asyncio.Event()
@@ -416,20 +399,21 @@ class G2JointGroup(Arm, EasyResource, register=False):
                 if my_id == self._move_id:
                     self._moving = False
                     if not ok:
-                        # Hold where the joints are rather than finishing the last command sent.
                         try:
-                            await self._send(await self._positions_rad(), [0.0] * n)
+                            current = await self._positions_rad()
+                            await gdk.run(lambda: servo.send(self.joint_names, current))
                         except Exception as e:  # noqa: BLE001
                             LOGGER.warning("%s: could not hold after a failed streamed move: %s", self.name, e)
 
     async def _follow(
         self,
-        points: List[Tuple[float, List[float]]],
+        points: servo.Points,
         ended: asyncio.Event,
         arrived: asyncio.Event,
         my_id: int,
         events: asyncio.Queue,
     ) -> None:
+        track: Optional[servo.Track] = None
         try:
             await arrived.wait()
             if not points:
@@ -442,40 +426,39 @@ class G2JointGroup(Arm, EasyResource, register=False):
                     f"{self.name} is {math.degrees(off):.1f}° from the trajectory's first point; "
                     f"it must start within {STREAM_START_TOLERANCE_DEGS}°"
                 )
-            start = time.monotonic()
-            floor = math.radians(STREAM_MIN_SPEED_DEGS)
+            track = servo.Track(self.joint_names, points)
+            self._track = track
+            servo.LOOP.add(track)
+            tol = math.radians(self.tolerance_degs)
             while True:
+                await asyncio.sleep(STREAM_CHECK_PERIOD_S)
                 if my_id != self._move_id:
                     raise RuntimeError("move interrupted by stop or a newer move")
-                t = time.monotonic() - start
+                if track.error is not None:
+                    raise RuntimeError(f"{self.name}: joint servo control failed: {track.error}") from track.error
+                current = await self._positions_rad()
+                t = track.elapsed()
                 if ended.is_set() and t >= points[-1][0]:
-                    break
-                expected = _interpolate(points, t)
-                lag = max(abs(c - e) for c, e in zip(current, expected))
+                    err = max(abs(c - g) for c, g in zip(current, points[-1][1]))
+                    if err <= tol:
+                        break
+                    if t - points[-1][0] > STALL_TIMEOUT_S:
+                        raise RuntimeError(f"{self.name} stopped {math.degrees(err):.1f}° from the end of its trajectory")
+                    continue
+                lag = max(abs(c - e) for c, e in zip(current, servo.interpolate(points, t)))
                 if lag > math.radians(STREAM_MAX_LAG_DEGS):
                     raise RuntimeError(
                         f"{self.name} fell {math.degrees(lag):.1f}° behind its trajectory; "
                         "check the motion control mode and errors with the g2 component's status command"
                     )
-                ahead = t + STREAM_LOOKAHEAD_S
-                target = _interpolate(points, ahead)
-                slope = _interpolate(points, ahead + 1e-3)
-                speeds = []
-                for c, g, s in zip(current, target, slope):
-                    want = abs(s - g) / 1e-3
-                    catch_up = abs(g - c) / STREAM_LOOKAHEAD_S
-                    speeds.append(max(floor, want, min(catch_up, max(2 * want, math.radians(self.speed_degs)))))
-                await self._send(target, speeds)
-                await asyncio.sleep(STREAM_PERIOD_S)
-                current = await self._positions_rad()
-            # Settle on the final point under the same move id, so stop() still reaches it.
-            if my_id != self._move_id:
-                raise RuntimeError("move interrupted by stop or a newer move")
-            await self._move_to(points[-1][1], [math.radians(self.speed_degs)] * len(self.joint_names), new_move=False)
-            self._moving = True  # until the generator finishes
             await events.put(("done", None))
         except Exception as e:  # noqa: BLE001 - handed to the caller
             await events.put(("error", e))
+        finally:
+            if track is not None:
+                servo.LOOP.remove(track)
+                if self._track is track:
+                    self._track = None
 
     async def move_to_position(self, pose: Pose, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs):
         raise NotImplementedError(
@@ -486,6 +469,10 @@ class G2JointGroup(Arm, EasyResource, register=False):
         was_moving = self._moving
         self._move_id += 1
         self._moving = False
+        # A streamed move's servo target is one servo period ahead, so ending it is a stop.
+        if self._track is not None:
+            servo.LOOP.remove(self._track)
+            return
         # Only a move in progress needs stopping. A hold at the current position is a zero-length
         # trajectory the GDK rejects ("filter positions size must be larger than 1"), and viam-server
         # calls stop on every arm when the module shuts down.

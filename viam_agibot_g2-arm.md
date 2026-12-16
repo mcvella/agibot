@@ -1,7 +1,7 @@
 # Models viam:agibot:g2-left-arm, g2-right-arm, g2-head and g2-body
 
 Viam `arm` components for the G2's joint groups. They read joint states from
-`Robot.get_joint_states` (`RobotBody.get_state("body_joint_states")` on older GDKs) and move with `Robot.joint_control_request`.
+`Robot.get_joint_states` (`RobotBody.get_state("body_joint_states")` on older GDKs) and move with `Robot.joint_control_request`; streamed moves use `Robot.joint_servo_control`.
 
 | Model         | Joints | Kinematic chain |
 |---------------|--------|-----------------|
@@ -24,12 +24,14 @@ commands (see the `g2` component's `status`), or after `move_timeout_sec`.
 and `max_vel_degs_per_sec_joints` in the move options. `stop` holds the current pose.
 
 `move_through_joint_positions_streamed` follows a timed trajectory (the motion service's plans, or
-any client's) as its batches arrive. Every 50 ms it sends the position the trajectory reaches 100 ms
-later, with each joint's speed set so all joints arrive together, so the joints don't stop at
-waypoints. The joints must start within 3° of the first point, and the move fails if they fall more
-than 10° behind the trajectory. After the last point's time it settles on the last point like
-`move_to_joint_positions`. `stop`, or a failure, holds the current pose. All four models (both
-arms, head and body) support it.
+any client's) as its batches arrive. It servoes the joints along the trajectory with
+`Robot.joint_servo_control` at the GDK's 100 Hz servo rate, so they don't stop at waypoints;
+`joint_control_request` plans each target and blocks until the joints get there, which makes a
+stream of targets stutter. Joint groups streaming at the same time (an arm and the body, say) share
+one servo request per period. The joints must start within 3° of the first point, and the move fails
+if they fall more than 10° behind the trajectory. It ends once the last point's time has passed and
+the joints are within tolerance of it. `stop`, or a failure, ends the servo stream where the joints
+are. All four models (both arms, head and body) support it on GDKs with `joint_servo_control`.
 
 The kinematics are served both as the URDF and as a typed kinematic model
 (`src/agibot_g2/models/*.json`, made from the URDFs by `tools/urdf_to_model`). The typed model gives

@@ -49,6 +49,16 @@ class JointControlReq:
         self.joint_velocities = []
 
 
+class JointServoControlReq:
+    __slots__ = ("control_period", "joint_names", "joint_positions", "joint_velocities")
+
+    def __init__(self):
+        self.control_period = 0.0
+        self.joint_names = []
+        self.joint_positions = []
+        self.joint_velocities = []
+
+
 def _xyz(**kw):
     return SimpleNamespace(x=0.0, y=0.0, z=0.0, **kw)
 
@@ -74,6 +84,7 @@ class World:
     def reset(self):
         self.joints = {n: 0.0 for n in ARM_L + ARM_R + HEAD + BODY}
         self.joint_requests = []
+        self.servo_requests = []
         self.cleared = []
         self.direct_moves = []
         self.ee_moves = []
@@ -163,6 +174,15 @@ class Robot(RobotBody):
 
     def joint_control_request(self, req):
         return MotionControl.joint_control_request(self, req)
+
+    def joint_servo_control(self, req, enable_low_latency=False):
+        if not req.joint_names or len(req.joint_names) != len(req.joint_positions):
+            raise RuntimeError("JointServoControlRequest failed")
+        WORLD.servo_requests.append(req)
+        for n, p in zip(req.joint_names, req.joint_positions):
+            if n != WORLD.stuck_joint:
+                WORLD.joints[n] = p
+        return 0
 
     def clear_motion_control_error(self):
         return MotionControl.clear_motion_control_error(self)

@@ -21,7 +21,7 @@ from viam.proto.app.robot import ComponentConfig
 from viam.resource.registry import Registry
 from viam.utils import dict_to_struct
 
-from agibot_g2 import arm, base, camera, face, g2, gripper, kinematics, lidar, movement_sensor, power_sensor
+from agibot_g2 import arm, base, camera, face, g2, gripper, kinematics, lidar, movement_sensor, power_sensor, servo
 from agibot_g2 import gdk as gdk_mod
 from agibot_g2.kinematics import Chain, matrix_to_quat, quat_to_ov
 from agibot_x2 import arm as x2_arm
@@ -329,15 +329,54 @@ async def test_arm_streamed_follows_timed_points(fake):
     updates = [u async for u in a.move_through_joint_positions_streamed(stream)]
     assert len(updates) == 2
     assert (await a.get_joint_positions()).values == pytest.approx([20, 0, 10], abs=1e-6)
-    sent = [math.degrees(r.joint_positions[0]) for r in fake.joint_requests]
-    # Many small steps on the way, never going backwards, rather than one jump per waypoint.
-    assert len(sent) >= 5
+    # Streaming servos the joints; joint_control_request plans and blocks per target, which stutters.
+    assert fake.joint_requests == []
+    assert all(list(r.joint_names) == fake_gdk.HEAD for r in fake.servo_requests)
+    assert all(r.control_period == servo.CONTROL_PERIOD_S for r in fake.servo_requests)
+    sent = [math.degrees(r.joint_positions[0]) for r in fake.servo_requests]
+    # About one request per servo period, never going backwards.
+    assert len(sent) >= 0.4 / servo.PERIOD_S / 2
     assert all(b >= a - 1e-9 for a, b in zip(sent, sent[1:]))
     assert any(0 < v < 20 for v in sent)
-    # Joints are timed to arrive together: joint 2 moves at half joint 0's speed.
-    mid = next(r for r in fake.joint_requests if 0 < r.joint_positions[0] < math.radians(10))
-    assert mid.joint_velocities[2] == pytest.approx(mid.joint_velocities[0] / 2, rel=0.05)
-    assert mid.joint_velocities[0] == pytest.approx(math.radians(50), rel=0.05)
+    # The joints are timed together: joint 2 is at half of joint 0 all along.
+    for r in fake.servo_requests:
+        assert r.joint_positions[2] == pytest.approx(r.joint_positions[0] / 2, abs=1e-9)
+    assert not await a.is_moving()
+
+
+async def test_arms_streaming_together_share_servo_requests(fake):
+    # The arms share one GDK object, so their joints go out in one servo request per period.
+    body, right = make(arm.G2Body), make(arm.G2RightArm)
+
+    async def stream(group, end):
+        async for _ in group.move_through_joint_positions_streamed(_batches(_points((0, [0] * len(end)), (0.4, end)))):
+            pass
+
+    await asyncio.gather(stream(body, [-5, 5, 0, 0, 0]), stream(right, [5, 0, 0, -5, 0, 0, 0]))
+    both = [r for r in fake.servo_requests if set(r.joint_names) == set(fake_gdk.BODY) | set(fake_gdk.ARM_R)]
+    assert len(both) >= 0.4 / servo.PERIOD_S / 2
+    assert fake.joint_requests == []
+
+
+async def test_arm_streamed_needs_servo_control(fake, monkeypatch):
+    from viam.errors import NotSupportedError
+
+    monkeypatch.delattr(fake_gdk, "JointServoControlReq")
+    a = make(arm.G2Head)
+    with pytest.raises(NotSupportedError):
+        async for _ in a.move_through_joint_positions_streamed(_batches(_points((0, [0, 0, 0]), (1, [10, 0, 0])))):
+            pass
+
+
+async def test_arm_streamed_fails_when_servo_fails(fake, monkeypatch):
+    def refuse(self, req, enable_low_latency=False):
+        raise RuntimeError("JointServoControlRequest failed")
+
+    monkeypatch.setattr(fake_gdk.Robot, "joint_servo_control", refuse)
+    a = make(arm.G2Head)
+    with pytest.raises(RuntimeError, match="joint servo control failed"):
+        async for _ in a.move_through_joint_positions_streamed(_batches(_points((0, [0, 0, 0]), (1, [10, 0, 0])))):
+            pass
     assert not await a.is_moving()
 
 
@@ -366,9 +405,14 @@ async def test_arm_streamed_stops(fake):
     await asyncio.sleep(0.3)
     assert await a.is_moving()
     await a.stop()
+    stopped = len(fake.servo_requests)
     with pytest.raises(RuntimeError, match="interrupted"):
         await task
     assert 0 < (await a.get_joint_positions()).values[0] < 10
+    # Ending the servo stream is the stop: no planned hold, which the GDK refuses at rest.
+    assert fake.joint_requests == []
+    await asyncio.sleep(5 * servo.PERIOD_S)
+    assert len(fake.servo_requests) <= stopped + 1
 
 
 async def test_arm_streamed_fails_when_joint_lags(fake):

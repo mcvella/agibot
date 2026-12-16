@@ -80,21 +80,22 @@ def interface(name: str) -> Any:
 
 # Commands that go out one at a time. The arms, waist, head and grippers share one GDK object, and
 # two of these at once from different threads fail with "std::future_error: Broken promise".
-_ONE_AT_A_TIME = frozenset({"joint_control_request", "move_end_effector_joint"})
+_ONE_AT_A_TIME = frozenset({"joint_control_request", "joint_servo_control", "move_end_effector_joint"})
 _command_lock = threading.Lock()
+
+
+def call_blocking(name: str, method: str, *args: Any) -> Any:
+    """Call ``agibot_gdk.<name>().<method>(*args)`` on this thread."""
+    fn = getattr(interface(name), method)
+    if method in _ONE_AT_A_TIME:
+        with _command_lock:
+            return fn(*args)
+    return fn(*args)
 
 
 async def call(name: str, method: str, *args: Any) -> Any:
     """Call ``agibot_gdk.<name>().<method>(*args)`` in a worker thread."""
-
-    def run() -> Any:
-        fn = getattr(interface(name), method)
-        if method in _ONE_AT_A_TIME:
-            with _command_lock:
-                return fn(*args)
-        return fn(*args)
-
-    return await asyncio.to_thread(run)
+    return await asyncio.to_thread(call_blocking, name, method, *args)
 
 
 async def run(fn: Callable[[], Any]) -> Any:
