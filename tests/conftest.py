@@ -16,10 +16,11 @@ from agibot_g2 import gdk  # noqa: E402
 def fake():
     fake_gdk.WORLD.reset()
     gdk.reset_for_tests(fake_gdk)
-    from agibot_g2 import base, gripper
+    from agibot_g2 import arm, base, gripper
 
     gripper._last_command.clear()
     base.reset_for_tests()
+    arm.reset_for_tests()
     yield fake_gdk.WORLD
 
 

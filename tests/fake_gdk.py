@@ -59,6 +59,13 @@ class JointServoControlReq:
         self.joint_velocities = []
 
 
+class Impedance:
+    def __init__(self, kp=0.0, ki=0.0, kv=0.0):
+        self.kp = kp
+        self.ki = ki
+        self.kv = kv
+
+
 def _xyz(**kw):
     return SimpleNamespace(x=0.0, y=0.0, z=0.0, **kw)
 
@@ -105,6 +112,10 @@ class World:
         self.task = {"task_id": 0, "state": 0, "message": ""}
         self.task_polls_until_done = 2
         self.stuck_joint = None
+        # Robot-wide motion control mode (1 position, 2 Cartesian impedance, 3 joint impedance) and
+        # the arms' joint stiffness, left arm joints 1..7 then right, as G2-Genie reports them.
+        self.control_mode = 1
+        self.kp = [400.0, 400.0, 400.0, 500.0, 200.0, 200.0, 200.0] * 2
 
 
 WORLD = World()
@@ -192,6 +203,20 @@ class Robot(RobotBody):
 
     def set_control_mode(self, mode):
         WORLD.cleared.append(f"mode{mode}")
+        WORLD.control_mode = mode
+        return 0
+
+    def get_joint_impedance(self):
+        return [Impedance(kp=k, kv=20.0) for k in WORLD.kp]
+
+    def set_joint_impedance(self, impedances, control_group):
+        # The real GDK refuses joint impedance parameters outside joint impedance mode.
+        if WORLD.control_mode != 3:
+            raise RuntimeError("SetJointImpedance failed: not in joint impedance mode")
+        start, count = {0: (0, 7), 1: (7, 7), 2: (0, 14)}[control_group]
+        if len(impedances) != count:
+            raise RuntimeError("SetJointImpedance failed: wrong length")
+        WORLD.kp[start : start + count] = [float(i.kp) for i in impedances]
         return 0
 
     def get_motion_control_status(self):
@@ -205,6 +230,9 @@ class Robot(RobotBody):
 
 class MotionControl:
     def joint_control_request(self, req):
+        # The GDK plans from where the joints are, and refuses a plan of zero length.
+        if all(abs(WORLD.joints[n] - p) < 1e-9 for n, p in zip(req.joint_names, req.joint_positions)):
+            raise RuntimeError("JointControlRequest failed: filter positions size must be larger than 1")
         WORLD.joint_requests.append(req)
         for n, p in zip(req.joint_names, req.joint_positions):
             if n != WORLD.stuck_joint:
@@ -221,7 +249,13 @@ class MotionControl:
 
     def get_motion_control_status(self):
         return SimpleNamespace(
-            mode=1, error_code=0, error_msg="", frame_names=["arm_l_end_link"], collision_pairs_1=[], collision_pairs_2=[]
+            mode=1,
+            control_mode=WORLD.control_mode,
+            error_code=0,
+            error_msg="",
+            frame_names=["arm_l_end_link"],
+            collision_pairs_1=[],
+            collision_pairs_2=[],
         )
 
 

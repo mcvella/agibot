@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from viam.components.arm import JointPositions
+from viam.errors import NotSupportedError
 from viam.media.video import CameraMimeType, ViamImage
 from viam.proto.app.robot import ComponentConfig
 from viam.resource.registry import Registry
@@ -496,6 +497,245 @@ async def test_read_only_body(fake):
     with pytest.raises(PermissionError):
         await b.move_to_joint_positions(JointPositions(values=[0] * 5))
     assert len((await b.get_joint_positions()).values) == 5
+
+
+# --- manual mode ---
+
+LOW_KP = [50.0, 50.0, 50.0, 60.0, 30.0, 30.0, 30.0]
+ROBOT_KP = [400.0, 400.0, 400.0, 500.0, 200.0, 200.0, 200.0]
+
+
+def left_targets(fake):
+    """Left arm targets the servo stream has sent, oldest first."""
+    return [list(r.joint_positions) for r in fake.servo_requests if list(r.joint_names) == fake_gdk.ARM_L]
+
+
+async def test_arm_manual_mode_follows_and_restores(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    assert (await a.get_properties()).support_manual_mode
+    assert not await a.get_manual_mode()
+    await a.set_manual_mode(True)
+    assert await a.get_manual_mode()
+    assert fake.control_mode == 3
+    assert fake.kp == LOW_KP + ROBOT_KP
+    # The arm's own position streams as its target. A sag under gravity smaller than the deadband
+    # doesn't move it: following the sag would let the arm creep down.
+    fake.joints[fake_gdk.ARM_L[1]] = math.radians(1)
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)
+    assert all(t == [0.0] * 7 for t in left_targets(fake))
+    # Someone pushes joint 1 and holds it there (a stuck joint ignores commands, like a hand would):
+    # the target follows to the pushed pose.
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.3)
+    with pytest.raises(RuntimeError, match="manual mode"):
+        await a.move_to_joint_positions(JointPositions(values=[0] * 7))
+    await a.stop()  # stop is not a way out of manual mode
+    assert await a.get_manual_mode()
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+    assert not await a.get_manual_mode()
+    assert fake.joint_requests == []  # planned moves refuse a target the arm is at
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    sent = len(fake.servo_requests)
+    await asyncio.sleep(0.05)
+    assert len(fake.servo_requests) == sent  # the stream has ended
+    assert left_targets(fake)[-1][0] == pytest.approx(0.3)  # the last target is the pushed pose
+
+
+async def test_manual_mode_follows_small_moves_until_the_arm_settles(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    monkeypatch.setattr(arm, "MANUAL_SETTLE_S", 0.05)
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3  # past the deadband: following starts
+    await asyncio.sleep(0.03)
+    fake.joints[fake_gdk.ARM_L[0]] = 0.31  # a small move while following is followed too
+    await asyncio.sleep(0.03)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.31)
+    await asyncio.sleep(0.15)  # still for longer than MANUAL_SETTLE_S: back to the deadband
+    fake.joints[fake_gdk.ARM_L[0]] = 0.32
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.31)
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+
+
+async def test_manual_mode_clamps_targets_to_joint_limits(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    upper = a.chain.movable[5].upper
+    await a.set_manual_mode(True)
+    # Joint 6 pushed against its end stop reads past its limit; the GDK refuses that as a target.
+    fake.stuck_joint = fake_gdk.ARM_L[5]
+    fake.joints[fake_gdk.ARM_L[5]] = upper + 0.01
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][5] == pytest.approx(upper)
+    assert await a.get_manual_mode()
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+
+
+async def test_manual_mode_needs_servo_control(fake, monkeypatch):
+    monkeypatch.setattr(servo, "supported", lambda: False)
+    a = make(arm.G2LeftArm)
+    assert not (await a.get_properties()).support_manual_mode
+    with pytest.raises(NotSupportedError):
+        await a.set_manual_mode(True)
+    assert fake.control_mode == 1
+
+
+async def test_manual_mode_enable_failure_returns_to_position_mode(fake, monkeypatch):
+    def refuse(self, impedances, control_group):
+        raise RuntimeError("SetJointImpedance failed")
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", refuse)
+    a = make(arm.G2LeftArm)
+    with pytest.raises(RuntimeError, match="SetJointImpedance"):
+        await a.set_manual_mode(True)
+    assert fake.control_mode == 1
+    assert not await a.get_manual_mode()
+
+
+async def test_manual_mode_ends_when_controller_leaves_impedance(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.control_mode = 1  # e.g. collision detection tripped it back to position control
+    assert not await a.get_manual_mode()
+    assert a._manual_task is None
+    assert fake.cleared == ["mode3"]  # the controller chose the mode; we don't switch it again
+    await a.move_to_joint_positions(JointPositions(values=[0.1] + [0] * 6))  # moves work again
+
+
+async def test_close_leaves_manual_mode(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    await a.close()
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    await a.close()  # idempotent
+
+
+async def test_manual_mode_reenable_after_cancelled_leave_restarts_follow(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    original = fake_gdk.Robot.set_joint_impedance
+
+    def slow(self, impedances, control_group):
+        time.sleep(0.2)
+        return original(self, impedances, control_group)
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", slow)
+    task = asyncio.create_task(a.set_manual_mode(False))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    await a.set_manual_mode(True)
+    assert a._manual_task is not None
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3
+    await asyncio.sleep(0.05)
+    assert fake.servo_requests[-1].joint_positions[0] == pytest.approx(0.3)
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+    await asyncio.sleep(0.25)  # the cancelled slow call's worker thread finishes inside the test
+
+
+async def test_manual_mode_restores_robot_stiffness_after_controller_left(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.control_mode = 1
+    assert not await a.get_manual_mode()
+    assert fake.kp[:7] == LOW_KP  # the restore was refused outside mode 3
+    await a.set_manual_mode(True)
+    await a.set_manual_mode(False)
+    assert fake.kp == ROBOT_KP * 2
+    assert fake.control_mode == 1
+
+
+async def test_manual_mode_overlapping_enable_and_disable_leave_no_follow_task(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    await asyncio.gather(a.set_manual_mode(True), a.set_manual_mode(False))
+    await asyncio.sleep(0.05)
+    if await a.get_manual_mode():
+        await a.set_manual_mode(False)
+    sent = len(fake.servo_requests)
+    fake.joints[fake_gdk.ARM_L[0]] += 0.3
+    await asyncio.sleep(0.05)
+    assert len(fake.servo_requests) == sent
+
+
+async def test_manual_mode_cancelled_enable_restores_robot(fake, monkeypatch):
+    original = fake_gdk.Robot.set_joint_impedance
+
+    def slow(self, impedances, control_group):
+        result = original(self, impedances, control_group)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", slow)
+    a = make(arm.G2LeftArm)
+    task = asyncio.create_task(a.set_manual_mode(True))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    assert not await a.get_manual_mode()
+
+
+async def test_arm_manual_mode_kp_setting(fake):
+    a = make(arm.G2RightArm, manual_mode_kp=[100] * 7)
+    await a.set_manual_mode(True)
+    assert fake.kp == ROBOT_KP + [100.0] * 7
+    await a.set_manual_mode(False)
+    for bad in ([100] * 6, [100] * 6 + [0], "soft"):
+        with pytest.raises(ValueError, match="manual_mode_kp"):
+            arm.G2RightArm.validate_config(cfg(manual_mode_kp=bad))
+
+
+@pytest.mark.parametrize("cls", [arm.G2Head, arm.G2Body])
+async def test_head_and_body_have_no_manual_mode(fake, cls):
+    m = make(cls)
+    assert not (await m.get_properties()).support_manual_mode
+    with pytest.raises(NotSupportedError):
+        await m.set_manual_mode(True)
+    await m.set_manual_mode(False)  # nothing to leave
+    assert not await m.get_manual_mode()
+    assert fake.cleared == []
+
+
+async def test_read_only_arm_has_no_manual_mode(fake):
+    a = make(arm.G2LeftArm, read_only=True)
+    assert not (await a.get_properties()).support_manual_mode
+    with pytest.raises(PermissionError):
+        await a.set_manual_mode(True)
+
+
+async def test_position_mode_returns_after_last_arm_leaves_manual(fake):
+    left, right = make(arm.G2LeftArm), make(arm.G2RightArm)
+    await left.set_manual_mode(True)
+    await left.set_manual_mode(True)  # already on: nothing more happens
+    await right.set_manual_mode(True)
+    assert fake.kp == LOW_KP * 2
+    await left.set_manual_mode(False)
+    assert fake.control_mode == 3
+    assert fake.kp == ROBOT_KP + LOW_KP
+    await right.set_manual_mode(False)
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    assert fake.cleared == ["mode3", "mode1"]
 
 
 # --- grippers ---
