@@ -182,7 +182,10 @@ _RDK_QUAT_TO_OV = [
 
 @pytest.mark.parametrize("q,want", _RDK_QUAT_TO_OV)
 def test_quat_to_ov_matches_rdk(q, want):
-    assert quat_to_ov(q) == pytest.approx(want, abs=1e-6)
+    got = quat_to_ov(q)
+    assert got[:3] == pytest.approx(want[:3], abs=1e-6)
+    # quat_to_ov is the SDK's spatialmath (Rust); near the poles its theta and the RDK's (Go) differ by ~0.001 degrees.
+    assert got[3] == pytest.approx(want[3], abs=0.01)
 
 
 def test_quat_to_ov_heading_steady_while_nearly_upright():
@@ -193,7 +196,7 @@ def test_quat_to_ov_heading_steady_while_nearly_upright():
         for lon_deg in range(-180, 180, 30):
             lon = math.radians(lon_deg)
             q = _quat_mul(_quat_mul(_rz(lon), _ry(math.radians(tilt_deg))), _rz(heading - lon))
-            assert quat_to_ov(q)[3] == pytest.approx(25, abs=1e-6)
+            assert quat_to_ov(q)[3] == pytest.approx(25, abs=0.01)  # the scrambled heading was off by tens of degrees
 
 
 def test_matrix_to_quat_matches_axis_angle():
@@ -709,6 +712,54 @@ async def test_camera_retries_intrinsics_the_gdk_did_not_have_yet(fake, monkeypa
     monkeypatch.setattr(fake_gdk.Camera, "get_camera_intrinsic", real)
     _, mime = await c.get_point_cloud()
     assert mime == CameraMimeType.PCD
+
+
+def test_distorted_coords():
+    k = (100.0, 100.0, 50.0, 40.0)
+    # No distortion: every pixel samples itself, for both models.
+    for fisheye in (False, True):
+        mx, my = camera.distorted_coords(100, 80, k, [0.0] * 8, fisheye)
+        u, v = np.meshgrid(np.arange(100), np.arange(80))
+        if fisheye:  # an undistorted fisheye with zero k is still equidistant: r_d = atan(r)
+            r = np.hypot((u - 50) / 100, (v - 40) / 100)
+            expect = np.divide(np.arctan(r), r, out=np.ones_like(r), where=r > 0)
+            assert np.allclose(mx, 50 + (u - 50) * expect) and np.allclose(my, 40 + (v - 40) * expect)
+        else:
+            assert np.allclose(mx, u) and np.allclose(my, v)
+    # Rational model, one known pixel: x = 0.5, y = 0 with k1 = 0.1, k4 = 0.2.
+    mx, my = camera.distorted_coords(101, 80, k, [0.1, 0, 0, 0, 0, 0.2, 0, 0], False)
+    assert mx[40, 100] == pytest.approx(50 + 100 * 0.5 * (1 + 0.1 * 0.25) / (1 + 0.2 * 0.25))
+    # Kannala-Brandt reads k1..k4 from slots 0, 1, 4, 5: theta_d = theta (1 + k1 theta^2 + ... + k4 theta^8).
+    d = [0.1, -0.05, 9.0, 9.0, 0.01, -0.002, 9.0, 9.0]  # p1, p2, k5, k6 slots must be ignored
+    mx, _ = camera.distorted_coords(101, 80, k, d, True)
+    th = math.atan(0.5)
+    th_d = th * (1 + 0.1 * th**2 - 0.05 * th**4 + 0.01 * th**6 - 0.002 * th**8)
+    assert mx[40, 100] == pytest.approx(50 + 100 * th_d)
+
+
+async def test_camera_undistort(fake, monkeypatch):
+    # A fisheye frame with a bright square at the center: undistorting keeps the center pixel where it is,
+    # returns JPEG of the same size, and leaves pixels that map outside the raw image black.
+    raw = np.zeros((60, 80, 3), dtype=np.uint8)
+    raw[25:35, 35:45] = 255
+    fake.images[fake_gdk.CameraType.kHeadLeftFisheye] = fake_gdk.image(80, 60, raw.tobytes())
+    monkeypatch.setattr(
+        fake_gdk.Camera,
+        "get_camera_intrinsic",
+        lambda self, t: SimpleNamespace(intrinsic=[20.0, 20.0, 40.0, 30.0], distortion=[0.1, -0.05, 0, 0, 0.01, -0.002, 0, 0]),
+    )
+    c = make(camera.G2Camera, camera="head_left_fisheye", undistort=True)
+    images, _ = await c.get_images()
+    assert images[0].mime_type == CameraMimeType.JPEG
+    out = np.asarray(Image.open(io.BytesIO(images[0].data)).convert("RGB"))
+    assert out.shape == raw.shape
+    assert out[30, 40].min() > 200  # center stays
+    assert out[0, 0].max() < 30  # a corner of a 127-degree pinhole view lies outside a 20 px focal-length fisheye
+    # Depth streams are never resampled.
+    mm = [100, 200, 300, 400]
+    fake.images[fake_gdk.CameraType.kHeadDepth] = fake_gdk.image(2, 2, struct.pack("<4H", *mm), color_format="GRAY16", bit_depth=16)
+    images, _ = await make(camera.G2Camera, camera="head_depth", undistort=True).get_images()
+    assert ViamImage(images[0].data, CameraMimeType.VIAM_RAW_DEPTH).bytes_to_depth_array() == [mm[:2], mm[2:]]
 
 
 async def test_camera_rejects_unknown():

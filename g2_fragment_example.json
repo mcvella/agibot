@@ -177,6 +177,81 @@
       }
     },
     {
+      "name": "camera-left-cheek",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-camera",
+      "attributes": {
+        "camera": "head_left_fisheye"
+      },
+      "frame": {
+        "parent": "head",
+        "translation": {
+          "x": 54,
+          "y": 79.7,
+          "z": -13.7
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.1857,
+            "y": 0.9713,
+            "z": -0.1487,
+            "th": -89.1
+          }
+        }
+      }
+    },
+    {
+      "name": "camera-right-cheek",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-camera",
+      "attributes": {
+        "camera": "head_right_fisheye"
+      },
+      "frame": {
+        "parent": "head",
+        "translation": {
+          "x": 44.8,
+          "y": -80.6,
+          "z": -11.2
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.2174,
+            "y": -0.9637,
+            "z": -0.155,
+            "th": -90.57
+          }
+        }
+      }
+    },
+    {
+      "name": "camera-head-back",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-camera",
+      "attributes": {
+        "camera": "head_back_fisheye"
+      },
+      "frame": {
+        "parent": "head",
+        "translation": {
+          "x": -87.3,
+          "y": 4.8,
+          "z": 63.9
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.9871,
+            "y": -0.0192,
+            "z": -0.1593,
+            "th": -88.46
+          }
+        }
+      }
+    },
+    {
       "name": "camera-left-hand",
       "api": "rdk:component:camera",
       "model": "viam:agibot:g2-camera",

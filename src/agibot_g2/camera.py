@@ -50,6 +50,9 @@ CAMERAS: Dict[str, Tuple[str, ...]] = {
 }
 EPOCH_2001_NS = 978_307_200 * 10**9
 DEPTH_CAMERAS = {name for name in CAMERAS if name.endswith("depth")}
+# The GDK reports every camera's distortion as OpenCV's eight (k1, k2, p1, p2, k3, k4, k5, k6). For the
+# fisheyes those slots carry the Kannala-Brandt k1..k4 in positions 0, 1, 4 and 5, with p1 = p2 = 0.
+FISHEYE_CAMERAS = {name for name in CAMERAS if "fisheye" in name}
 
 
 def depth_bytes(width: int, height: int, mm: Sequence[int]) -> bytes:
@@ -134,6 +137,66 @@ def _intrinsics(raw: Any) -> Optional[Tuple[float, float, float, float]]:
     return (fx, fy, cx, cy) if fx > 0 and fy > 0 else None
 
 
+def _distortion(raw: Any) -> Tuple[float, ...]:
+    vals = [float(v) for v in list(gdk.get(raw, "distortion", None) or [])[:8]]
+    return tuple(vals + [0.0] * (8 - len(vals)))
+
+
+def distorted_coords(
+    width: int, height: int, k: Tuple[float, float, float, float], dist: Sequence[float], fisheye: bool
+) -> Tuple[np.ndarray, np.ndarray]:
+    """For each pixel of an undistorted pinhole image with intrinsics ``k``, where it lies in the raw image.
+
+    ``dist`` is the GDK's eight coefficients (OpenCV order). Fisheye lenses use the Kannala-Brandt model
+    (OpenCV ``cv2.fisheye``) with k1..k4 from positions 0, 1, 4 and 5; the rest use OpenCV's rational model.
+    """
+    fx, fy, cx, cy = k
+    u, v = np.meshgrid(np.arange(width, dtype=np.float64), np.arange(height, dtype=np.float64))
+    x, y = (u - cx) / fx, (v - cy) / fy
+    r2 = x * x + y * y
+    if fisheye:
+        k1, k2, k3, k4 = dist[0], dist[1], dist[4], dist[5]
+        r = np.sqrt(r2)
+        th = np.arctan(r)
+        t2 = th * th
+        th_d = th * (1 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4))))
+        scale = np.divide(th_d, r, out=np.ones_like(r), where=r > 1e-12)
+        xd, yd = x * scale, y * scale
+    else:
+        k1, k2, p1, p2, k3, k4, k5, k6 = dist
+        radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+        xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+        yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    return xd * fx + cx, yd * fy + cy
+
+
+class Undistorter:
+    """Bilinear resampling of one camera's frames onto its undistorted pinhole image (same size and intrinsics).
+
+    Pixels that fall outside the raw image are black.
+    """
+
+    # ponytail: numpy bilinear remap, about 0.12 s per 1920x1536 frame on an M-series Mac; cv2.remap if that matters.
+
+    def __init__(self, width: int, height: int, k: Tuple[float, float, float, float], dist: Sequence[float], fisheye: bool):
+        self.shape = (height, width)
+        mx, my = distorted_coords(width, height, k, dist, fisheye)
+        inside = (mx >= 0) & (mx <= width - 1) & (my >= 0) & (my <= height - 1)
+        x0 = np.clip(np.floor(mx), 0, width - 2).astype(np.intp)
+        y0 = np.clip(np.floor(my), 0, height - 2).astype(np.intp)
+        ax = np.clip(mx - x0, 0, 1).astype(np.float32)
+        ay = np.clip(my - y0, 0, 1).astype(np.float32)
+        self.i00 = (y0 * width + x0).ravel()
+        self.weights = [(w * inside).ravel()[:, None] for w in ((1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay)]
+        self.offsets = (0, 1, width, width + 1)
+
+    def __call__(self, pixels: np.ndarray) -> np.ndarray:
+        h, w = self.shape
+        flat = pixels.reshape(h * w, -1).astype(np.float32)
+        out = sum(flat[self.i00 + o] * wt for o, wt in zip(self.offsets, self.weights))
+        return np.clip(out + 0.5, 0, 255).astype(np.uint8).reshape(pixels.shape)
+
+
 def _depth_mm(img: Any) -> np.ndarray:
     w, h = int(gdk.get(img, "width", 0)), int(gdk.get(img, "height", 0))
     data = bytes(gdk.get(img, "data", b""))
@@ -201,7 +264,10 @@ class G2Camera(Camera, EasyResource):
         self.jpeg_quality = 85
         self.pcd_stride = 2
         self.max_depth_m = 10.0
+        self.undistort = False
         self._intrinsics: Dict[str, Optional[Tuple[float, float, float, float]]] = {}
+        self._distortion: Dict[str, Tuple[float, ...]] = {}
+        self._undistorters: Dict[str, Undistorter] = {}
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
@@ -224,7 +290,10 @@ class G2Camera(Camera, EasyResource):
         self.jpeg_quality = int(attrs.get("jpeg_quality", 85))
         self.pcd_stride = max(1, int(attrs.get("pcd_stride", 2)))
         self.max_depth_m = float(attrs.get("max_depth_m", 10.0))
+        self.undistort = bool(attrs.get("undistort", False))
         self._intrinsics = {}
+        self._distortion = {}
+        self._undistorters = {}
 
     @property
     def streams(self) -> Tuple[str, ...]:
@@ -262,11 +331,24 @@ class G2Camera(Camera, EasyResource):
         # caching that would leave the camera without a point cloud until it is reconfigured.
         if self._intrinsics.get(stream) is None:
             try:
-                self._intrinsics[stream] = _intrinsics(await gdk.call("Camera", "get_camera_intrinsic", self._type(stream)))
+                raw = await gdk.call("Camera", "get_camera_intrinsic", self._type(stream))
             except Exception as e:  # noqa: BLE001 - intrinsics are best effort
                 LOGGER.debug("intrinsics for %s: %s", stream, e)
                 return None
+            self._intrinsics[stream] = _intrinsics(raw)
+            self._distortion[stream] = _distortion(raw)
         return self._intrinsics[stream]
+
+    async def _undistorter(self, stream: str, width: int, height: int) -> Undistorter:
+        u = self._undistorters.get(stream)
+        if u is None or u.shape != (height, width):
+            k = await self._k(stream)
+            if k is None:
+                raise RuntimeError(f"the GDK gave no intrinsics for {stream}, so it cannot be undistorted")
+            dist = self._distortion[stream]
+            u = await gdk.run(lambda: Undistorter(width, height, k, dist, stream in FISHEYE_CAMERAS))
+            self._undistorters[stream] = u
+        return u
 
     async def get_images(
         self,
@@ -281,12 +363,27 @@ class G2Camera(Camera, EasyResource):
         images = []
         for stream, img in zip(wanted, raws):
             data, mime = await gdk.run(lambda img=img, stream=stream: convert(img, stream in DEPTH_CAMERAS, self.jpeg_quality))
+            if self.undistort and stream not in DEPTH_CAMERAS:
+                data, mime = await self._undistort(stream, data), CameraMimeType.JPEG
             images.append(NamedImage(stream, data, mime))
         meta = ResponseMetadata()
         ts = max((int(gdk.get(img, "timestamp_ns", 0) or 0) for img in raws), default=0)
         if ts > EPOCH_2001_NS:  # the GDK stamps frames with a monotonic clock; that is not a capture time
             meta.captured_at.FromNanoseconds(ts)
         return images, meta
+
+    async def _undistort(self, stream: str, encoded: bytes) -> bytes:
+        """Undistort one encoded color frame; the result is a JPEG of the same size."""
+        pil = Image.open(io.BytesIO(encoded))  # reads only the header; decoding happens in work()
+        u = await self._undistorter(stream, pil.width, pil.height)
+
+        def work() -> bytes:
+            pixels = np.asarray(pil.convert("L" if pil.mode == "L" else "RGB"))
+            out = io.BytesIO()
+            Image.fromarray(u(pixels)).save(out, format="JPEG", quality=self.jpeg_quality)
+            return out.getvalue()
+
+        return await gdk.run(work)
 
     async def get_point_cloud(
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs

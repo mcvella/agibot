@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from viam.spatialmath import Quaternion, RotationMatrix
+
 Matrix = List[List[float]]
 
 KINEMATICS_DIR = os.path.join(os.path.dirname(__file__), "urdf")
@@ -152,59 +154,11 @@ def _axis_angle(axis: Tuple[float, float, float], angle: float) -> Matrix:
 
 def matrix_to_quat(m: Matrix) -> Tuple[float, float, float, float]:
     """Rotation part of ``m`` as a unit quaternion (w, x, y, z)."""
-    tr = m[0][0] + m[1][1] + m[2][2]
-    if tr > 0:
-        s = math.sqrt(tr + 1.0) * 2
-        w, x, y, z = 0.25 * s, (m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s
-    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
-        s = math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2
-        w, x, y, z = (m[2][1] - m[1][2]) / s, 0.25 * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s
-    elif m[1][1] > m[2][2]:
-        s = math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2
-        w, x, y, z = (m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s
-    else:
-        s = math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2
-        w, x, y, z = (m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s
-    n = math.sqrt(w * w + x * x + y * y + z * z)
-    return (w / n, x / n, y / n, z / n)
-
-
-def _rotate(q: Tuple[float, float, float, float], v: Tuple[float, float, float]) -> Tuple[float, float, float]:
-    w, x, y, z = q
-    vx, vy, vz = v
-    # v' = v + 2w(q x v) + 2 q x (q x v)
-    cx, cy, cz = y * vz - z * vy, z * vx - x * vz, x * vy - y * vx
-    ccx, ccy, ccz = y * cz - z * cy, z * cx - x * cz, x * cy - y * cx
-    return (vx + 2 * (w * cx + ccx), vy + 2 * (w * cy + ccy), vz + 2 * (w * cz + ccz))
-
-
-# How close oz has to be to +/-1 before Viam switches to its near-pole meaning of theta. This
-# is orientationVectorPoleRadius in the RDK's spatialmath package, and about 0.81 degrees of tilt.
-_POLE_RADIUS = 1e-4
+    q = RotationMatrix([m[r][c] for r in range(3) for c in range(3)]).to_quaternion().normalized()
+    return (q.w, q.i, q.j, q.k)
 
 
 def quat_to_ov(q: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
-    """Quaternion (w, x, y, z) to a Viam orientation vector (ox, oy, oz, theta in degrees).
-
-    Viam builds an orientation vector's rotation as Rz(lon) * Ry(lat) * Rz(theta), where
-    lat and lon are the polar and azimuth angles of (ox, oy, oz). This inverts that.
-
-    Within _POLE_RADIUS of straight up or straight down Viam measures theta as if lon were
-    zero, so theta there is the heading itself and does not swing with the direction of a
-    tiny tilt. The result matches what the RDK's QuatToOV returns.
-    """
-    ox, oy, oz = _rotate(q, (0.0, 0.0, 1.0))
-    lat = math.acos(max(-1.0, min(1.0, oz)))
-    lon = math.atan2(oy, ox)
-    # Rz(theta) = Ry(-lat) * Rz(-lon) * R; theta is where it sends the x axis.
-    x = _rotate(q, (1.0, 0.0, 0.0))
-    cl, sl = math.cos(-lon), math.sin(-lon)
-    x = (cl * x[0] - sl * x[1], sl * x[0] + cl * x[1], x[2])
-    ca, sa = math.cos(-lat), math.sin(-lat)
-    x = (ca * x[0] + sa * x[2], x[1], -sa * x[0] + ca * x[2])
-    theta = math.atan2(x[1], x[0])
-    if 1.0 - abs(oz) <= _POLE_RADIUS:
-        # a reader inside the pole radius takes lon back out of theta, so we put it in here.
-        # lon is noise when the tilt is zero, but it cancels against the same noise in theta.
-        theta = math.remainder(theta + lon if oz > 0 else theta - lon, 2 * math.pi)
-    return (ox, oy, oz, math.degrees(theta))
+    """Quaternion (w, x, y, z) to a Viam orientation vector (ox, oy, oz, theta in degrees), as the RDK computes it."""
+    ov = Quaternion(*q).normalized().to_orientation_vector()
+    return (ov.o_x, ov.o_y, ov.o_z, math.degrees(ov.theta))
