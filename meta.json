@@ -73,6 +73,18 @@
       "short_description": "Battery voltage, current, charge level and charging status"
     },
     {
+      "api": "rdk:component:sensor",
+      "model": "viam:agibot:g2-ultrasonic",
+      "markdown_link": "viam_agibot_g2-ultrasonic.md",
+      "short_description": "Distance from one of the chassis's ultrasonic radars"
+    },
+    {
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "markdown_link": "viam_agibot_g2-ultrasonic.md",
+      "short_description": "One ultrasonic radar as a one-point cloud, for obstacle avoidance"
+    },
+    {
       "api": "rdk:component:base",
       "model": "viam:agibot:g2-base",
       "markdown_link": "viam_agibot_g2-base.md",

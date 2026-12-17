@@ -396,6 +396,206 @@
       "api": "rdk:component:movement_sensor",
       "model": "viam:agibot:g2-movementsensor",
       "attributes": {}
+    },
+    {
+      "name": "ultrasonic-front-left",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 0
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -124.4,
+          "y": 361.5,
+          "z": 181.7
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.199,
+            "y": 0.98,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-front-right",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 1
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 124.4,
+          "y": 361.5,
+          "z": 181.7
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.199,
+            "y": 0.98,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-right-front",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 2
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 299.5,
+          "y": 189.0,
+          "z": 182.2
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.986,
+            "y": 0.1668,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-right-back",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 3
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 299.2,
+          "y": -189.0,
+          "z": 182.0
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.986,
+            "y": -0.1668,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-back-right",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 4
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 147.8,
+          "y": -350.9,
+          "z": 184.8
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.1668,
+            "y": -0.986,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-back-left",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 5
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -147.8,
+          "y": -350.9,
+          "z": 184.8
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.1668,
+            "y": -0.986,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-left-back",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 6
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -299.2,
+          "y": -189.0,
+          "z": 182.0
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.986,
+            "y": -0.1668,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "ultrasonic-left-front",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:g2-ultrasonic-camera",
+      "attributes": {
+        "id": 7
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -299.5,
+          "y": 189.0,
+          "z": 182.2
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.986,
+            "y": 0.1668,
+            "z": 0,
+            "th": 0
+          }
+        }
+      }
     }
   ]
 }

@@ -115,6 +115,7 @@ class World:
         # Robot-wide motion control mode (1 position, 2 Cartesian impedance, 3 joint impedance) and
         # the arms' joint stiffness, left arm joints 1..7 then right, as G2-Genie reports them.
         self.control_mode = 1
+        self.uss_fault = 0
         self.kp = [400.0, 400.0, 400.0, 500.0, 200.0, 200.0, 200.0] * 2
 
 
@@ -277,6 +278,15 @@ class Camera:
 class Lidar:
     def get_latest_pointcloud(self, lidar_type, timeout):
         return WORLD.cloud
+
+
+class UltrasonicRadar:
+    def get_latest_ultrasonic_radar(self):
+        # As G2-Genie reports it: id 5 has no echo (65535 mm).
+        mm = [596, 588, 1824, 2194, 1664, 65535, 2013, 1801]
+        datas = [{"id": i, "distance_mm": d, "fault_state": 0} for i, d in enumerate(mm)]
+        datas[7]["fault_state"] = WORLD.uss_fault
+        return {"timestamp_ns": 1797457995066797800, "ultrasonic_radar_datas": datas}
 
 
 class Imu:

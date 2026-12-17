@@ -25,6 +25,7 @@ AimDK is ROS 2.
 - [`viam:agibot:g2-lidar`](viam_agibot_g2-lidar.md) - Point clouds from the front, back or chest lidar
 - [`viam:agibot:g2-movementsensor`](viam_agibot_g2-movementsensor.md) - Heading and velocity from AgiBot's chassis odometry, plus IMU
 - [`viam:agibot:g2-power`](viam_agibot_g2-power.md) - Battery level, voltage, current and charging status
+- [`viam:agibot:g2-ultrasonic`, `viam:agibot:g2-ultrasonic-camera`](viam_agibot_g2-ultrasonic.md) - One of the chassis's ultrasonic radars, as a distance sensor or as a one-point cloud for obstacle avoidance
 - [`viam:agibot:g2-base`](viam_agibot_g2-base.md) - Chassis velocity control; moves and spins are timed velocity drives
 - [`viam:agibot:g2-face`](viam_agibot_g2-face.md) - Shows text, images or a video on the face screen; runs on the G2's speech box, not the main computer
 
