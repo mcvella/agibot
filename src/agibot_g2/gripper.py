@@ -63,6 +63,16 @@ OMNIPICKER_SVA = json.dumps(
 # command for one side repeats the other side's last command instead of leaving it out.
 _last_command: Dict[str, Dict[str, float]] = {}
 
+# The controller drops an end-effector command that arrives while the other hand is still moving, so a
+# move holds this until it settles.
+# ponytail: both hands move one after the other; per-side locks once the GDK takes concurrent end-effector commands.
+_motion_lock = asyncio.Lock()
+
+
+def _failed(result: Any) -> bool:
+    """A GDK result that reports failure: False, or a non-zero int code."""
+    return result is False if isinstance(result, bool) else isinstance(result, int) and result != 0
+
 
 def _action(position: float, velocity: float, effort: float) -> Dict[str, float]:
     return {
@@ -130,13 +140,13 @@ class G2Gripper(Gripper, EasyResource, register=False):
             # Current GDKs: one position per hand for the omnipicker, group left_tool / right_tool.
             target = omnipicker_joint(position)
             result = await gdk.call("Robot", "move_end_effector_joint", [target], [float(self.velocity)], f"{self.SIDE}_tool")
-            if isinstance(result, int) and result != 0:
+            if _failed(result):
                 raise RuntimeError(f"move_end_effector_joint failed ({result})")
             return
         _last_command[self.SIDE] = _action(position, self.velocity, self.effort)
         action = {f"{side}_ee_state": cmd for side, cmd in _last_command.items()}
         result = await gdk.call("RobotBody", "direct_move", "gripper", action)
-        if isinstance(result, int) and result != 0:
+        if _failed(result):
             raise RuntimeError(f"direct_move failed ({result})")
 
     async def _settle(self, move_id: int) -> None:
@@ -158,8 +168,10 @@ class G2Gripper(Gripper, EasyResource, register=False):
         move_id = self._move_id
         self._moving = True
         try:
-            await self.set_position(position)
-            await self._settle(move_id)
+            async with _motion_lock:
+                if move_id == self._move_id:  # a newer move or stop replaced this one while it waited
+                    await self.set_position(position)
+                    await self._settle(move_id)
         finally:
             if move_id == self._move_id:
                 self._moving = False
@@ -188,8 +200,9 @@ class G2Gripper(Gripper, EasyResource, register=False):
         self, percent_open: float, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
     ):
         """0.0 = closed_position (where grab goes), 1.0 = open_position (where open goes)."""
-        p = min(1.0, max(0.0, float(percent_open)))
-        await self._move(self.closed_position + p * (self.open_position - self.closed_position))
+        if not 0.0 <= percent_open <= 1.0:
+            raise ValueError("percent_open must be between 0 (closed) and 1 (open)")
+        await self._move(self.closed_position + percent_open * (self.open_position - self.closed_position))
 
     async def get_percent_open(self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs) -> float:
         rad = await self._joint_rad()

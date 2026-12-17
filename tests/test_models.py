@@ -776,10 +776,11 @@ async def test_gripper_percent_open_mapping(fake):
         await g.set_percent_open(p)
         assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(position))]
         assert not await g.is_moving()
-    await g.set_percent_open(1.5)  # out of range targets clamp
-    assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(0.2))]
-    await g.set_percent_open(-1.0)
-    assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(0.8))]
+    sent = len(fake.ee_moves)
+    for bad in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError):
+            await g.set_percent_open(bad)
+    assert len(fake.ee_moves) == sent
     fake.gripper_position = gripper.omnipicker_joint(0.5)
     assert await g.get_percent_open() == pytest.approx(0.5)
     fake.gripper_position = gripper.OMNIPICKER_OPEN_RAD  # past open_position
@@ -801,12 +802,36 @@ async def test_gripper_new_target_replaces_move(fake, monkeypatch):
     assert await g.is_moving()
     second = asyncio.create_task(g.set_percent_open(0.0))
     assert await asyncio.wait_for(first, 1.0) is None
+    await asyncio.sleep(0.1)  # the second target goes out once the first move lets go
     assert await g.is_moving() and not second.done()
     assert fake.ee_moves[-1][1] == [gripper.OMNIPICKER_CLOSED_RAD]
     await g.stop()
     await asyncio.wait_for(second, 1.0)
     assert not await g.is_moving()
     assert fake.ee_moves[-1][1] == [gripper.OMNIPICKER_CLOSED_RAD]
+
+
+async def test_gripper_hands_move_one_at_a_time(fake, monkeypatch):
+    # The real controller drops an end-effector command that arrives while the other hand is still moving.
+    moving_until = {}
+    send = fake_gdk.Robot.move_end_effector_joint
+
+    def move(robot, positions, velocities, group):
+        if any(time.monotonic() < t for g, t in moving_until.items() if g != group):
+            return 0
+        moving_until[group] = time.monotonic() + 0.2
+        return send(robot, positions, velocities, group)
+
+    monkeypatch.setattr(fake_gdk.Robot, "move_end_effector_joint", move)
+    left, right = make(gripper.G2LeftGripper, settle_sec=0.3), make(gripper.G2RightGripper, settle_sec=0.3)
+    await asyncio.gather(left.grab(), right.grab())
+    assert sorted(g for g, _, _ in fake.ee_moves) == ["left_tool", "right_tool"]
+
+
+async def test_gripper_failed_command_raises(fake, monkeypatch):
+    monkeypatch.setattr(fake_gdk.Robot, "move_end_effector_joint", lambda *args: False)
+    with pytest.raises(RuntimeError):
+        await make(gripper.G2LeftGripper, settle_sec=0.3).grab()
 
 
 async def test_gripper_set_position_deprecated(fake, monkeypatch):
