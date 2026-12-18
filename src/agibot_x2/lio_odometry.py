@@ -9,12 +9,18 @@ body's axes (+X forward), the same axes as ``x2-leg-odometry``.
 A reading that would be stale (no IMU sample within ``max_imu_age_s``, or no registered
 sweep within ``max_scan_age_s``) raises, so a consumer notices instead of following a
 frozen pose.
+
+The worker also keeps the estimator on track where it would otherwise leave for good: the
+sensors' stamps go through ``lio.timeline.Timeline``, which takes steps of their clock out,
+and an estimator that does not find its way back is started again once the robot stands
+still. The estimator bounds its own corrections and undoes a runaway (``lio.hpp``, items 11
+to 13).
 """
 
 import math
 import threading
 import time
-from typing import Any, ClassVar, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 from typing_extensions import Self
@@ -32,6 +38,7 @@ from agibot_g2.lidar import _fields, _records
 from . import lio, ros
 from .lidar import TOPIC as LIDAR_TOPIC
 from .lidar import TYPE as LIDAR_TYPE
+from .lio.timeline import Timeline
 
 LOGGER = getLogger(__name__)
 
@@ -103,19 +110,39 @@ def cloud_arrays(msg: Any) -> Optional[Tuple[float, np.ndarray, Optional[np.ndar
 
 
 class _Worker:
-    """Feeds the estimator from ROS on its own thread and keeps its newest state."""
+    """Feeds the estimator from ROS on its own thread and keeps its newest state.
 
-    def __init__(self, odo: "lio.Lio", lidar_topic: str, imu_topic: str):
+    It also keeps the estimator going where it would have stopped for good: the sensors'
+    stamps go through a ``Timeline``, so a step of the clock that writes them does not reach
+    it, and an estimator that has lost track is started again once the robot stands still.
+    """
+
+    # Started again after this long with sweeps arriving and none registered, or after this
+    # many runaways undone within that time: it is not finding its way back.
+    LOST_AFTER_S = 10.0
+    LOST_RECOVERIES = 3
+    # Standing still, for the estimator's IMU calibration: the gyro under this for this long.
+    STILL_RAD_S = 0.12
+    STILL_FOR_S = 1.0
+
+    def __init__(self, odo: "lio.Lio", lidar_topic: str, imu_topic: str, make: Optional[Callable[[], "lio.Lio"]] = None):
         self.odo = odo
+        self._make = make
         self.lock = threading.Lock()
         self.state: Dict[str, float] = {}
         self.status: Dict[str, Any] = {}
         self.last_imu_at: Optional[float] = None  # monotonic
         self.last_scan_at: Optional[float] = None  # monotonic, a registered sweep
-        self.counts = {"imu": 0, "clouds": 0, "registered": 0, "duplicates": 0, "errors": 0}
+        self.counts = {"imu": 0, "clouds": 0, "registered": 0, "duplicates": 0, "errors": 0, "restarts": 0}
         self.last_error = ""
-        self._last_imu_t = -math.inf
-        self._last_cloud_t = -math.inf
+        self.lost = ""  # why the estimate is not to be used, while it waits to start again
+        self._now: Callable[[], float] = time.monotonic
+        self._time = Timeline()
+        self._held: List[Any] = []  # sweeps waiting for the time line to settle
+        self._started_at = self._now()
+        self._unregistered_since: Optional[float] = None
+        self._recoveries: List[Tuple[float, int]] = []  # (when, the estimator's count)
+        self._moving_at = -math.inf  # the last time the gyro said the robot was not still
         self._imu = ros.stream(imu_topic, IMU_TYPE, depth=400)
         self._lidar = ros.stream(lidar_topic, LIDAR_TYPE, depth=4)
         self._stop = threading.Event()
@@ -144,33 +171,43 @@ class _Worker:
         """Feed whatever has arrived: IMU first, then the sweeps (whose ends it covers)."""
         imus = self._imu.take_all()
         clouds = self._lidar.take_all()
+        now = self._now()
+        steps_before = self._time.steps
         fed = 0
         for msg, _received in imus:
-            t = _stamp(msg.header)
-            if t <= self._last_imu_t:  # the same sample from a second discovery context
-                self.counts["duplicates"] += 1
-                continue
-            self._last_imu_t = t
             g, a = msg.angular_velocity, msg.linear_acceleration
-            self.odo.add_imu(t, (g.x, g.y, g.z), (a.x, a.y, a.z))
-            fed += 1
-        now = time.monotonic()
+            if g.x * g.x + g.y * g.y + g.z * g.z > self.STILL_RAD_S**2:
+                self._moving_at = now
+            # The same sample from a second discovery context is left out by the time line.
+            for t, m in self._time.imu(_stamp(msg.header), now, msg):
+                g, a = m.angular_velocity, m.linear_acceleration
+                self.odo.add_imu(t, (g.x, g.y, g.z), (a.x, a.y, a.z))
+                fed += 1
+        if self._time.steps != steps_before:
+            LOGGER.info(
+                "lio: the clock that stamps the lidar and IMU stepped %+.3f s; their stamps go on as one time line",
+                self._time.last_step_s,
+            )
         if fed:
             state = self.odo.pose()
             with self.lock:
                 self.state = state
-                self.last_imu_at = now
+                self.last_imu_at = time.monotonic()
                 self.counts["imu"] += fed
-        for msg, _received in clouds:
-            t = _stamp(msg.header)
-            if t <= self._last_cloud_t:
-                self.counts["duplicates"] += 1
-                continue
-            self._last_cloud_t = t
+        # A sweep is placed by the IMU's time line: it waits while that is working out a jump.
+        clouds = self._held + [msg for msg, _received in clouds]
+        self._held = []
+        if self._time.unsettled:
+            self._held = clouds[-4:]
+            clouds = []
+        for msg in clouds:
             arrays = cloud_arrays(msg)
             if arrays is None:
                 continue
-            ok = self.odo.add_cloud(*arrays)
+            t = self._time.cloud(arrays[0])
+            if t is None:
+                continue
+            ok = self.odo.add_cloud(t, arrays[1], arrays[2])
             status, state = self.odo.status(), self.odo.pose()
             with self.lock:
                 self.counts["clouds"] += 1
@@ -179,11 +216,61 @@ class _Worker:
                 if ok:
                     self.counts["registered"] += 1
                     self.last_scan_at = time.monotonic()
+            self._watch(now, ok, status)
+        with self.lock:
+            self.counts["duplicates"] = self._time.dropped
+        if self.lost:
+            self._start_again_when_still(now)
         return bool(imus or clouds)
+
+    def _watch(self, now: float, registered: bool, status: Mapping[str, Any]) -> None:
+        """Notice an estimator that is not finding its way back."""
+        if self.lost or not status.get("initialized"):
+            return
+        if registered:
+            self._unregistered_since = None
+        elif self._unregistered_since is None:
+            self._unregistered_since = now
+        recoveries = int(status.get("recoveries", 0))
+        if not self._recoveries or self._recoveries[-1][1] != recoveries:
+            self._recoveries.append((now, recoveries))
+        # The first entry is the count as it stood when the last LOST_AFTER_S began.
+        while len(self._recoveries) >= 2 and self._recoveries[1][0] <= now - self.LOST_AFTER_S:
+            self._recoveries.pop(0)
+        why = ""
+        if self._unregistered_since is not None and now - self._unregistered_since >= self.LOST_AFTER_S:
+            why = f"no sweep registered for {self.LOST_AFTER_S:.0f} s"
+        elif recoveries - self._recoveries[0][1] >= self.LOST_RECOVERIES:
+            why = f"its estimate ran away {recoveries - self._recoveries[0][1]} times in {self.LOST_AFTER_S:.0f} s"
+        if why and self._make is not None:
+            with self.lock:
+                self.lost = why
+            LOGGER.warning("lio lost track (%s): it starts again from here once the robot stands still", why)
+
+    def _start_again_when_still(self, now: float) -> None:
+        if now - self._moving_at < self.STILL_FOR_S or self._make is None:
+            return
+        fresh = self._make()
+        old, self.odo = self.odo, fresh
+        old.close()
+        self._time = Timeline()
+        self._held = []
+        self._unregistered_since = None
+        self._recoveries = []
+        with self.lock:
+            self.counts["restarts"] += 1
+            self.state = {}
+            self.status = {}
+            self.last_scan_at = None
+            self.lost = ""
+        LOGGER.info("lio: started again; it calibrates the IMU for about 3 s with the robot still")
 
     def snapshot(self) -> Tuple[Dict[str, float], Dict[str, Any], Optional[float], Optional[float]]:
         with self.lock:
             return dict(self.state), dict(self.status), self.last_imu_at, self.last_scan_at
+
+    def clock(self) -> Dict[str, Any]:
+        return self._time.status()
 
 
 class X2LioOdometry(MovementSensor, EasyResource):
@@ -236,15 +323,19 @@ class X2LioOdometry(MovementSensor, EasyResource):
             self._worker.stop()
             self._worker = None
         s = self._settings
+
+        def make() -> "lio.Lio":
+            return lio.Lio(s["params"], lidar_mount=lio.mount(**s["lidar_mount"]), imu_mount=lio.mount(**s["imu_mount"]))
+
         try:
-            odo = lio.Lio(s["params"], lidar_mount=lio.mount(**s["lidar_mount"]), imu_mount=lio.mount(**s["imu_mount"]))
+            odo = make()
         except lio.LioUnavailableError as e:
             # The rest of the module keeps working; readings and status say why this one cannot.
             self._unavailable = str(e)
             LOGGER.error("x2-lio: %s", e)
             return
         self._unavailable = ""
-        self._worker = _Worker(odo, s["lidar_topic"], s["imu_topic"])
+        self._worker = _Worker(odo, s["lidar_topic"], s["imu_topic"], make)
 
     async def close(self):
         if self._worker is not None:
@@ -257,6 +348,9 @@ class X2LioOdometry(MovementSensor, EasyResource):
             raise RuntimeError(f"lio is not running{': ' + self._unavailable if self._unavailable else ''}")
         state, status, imu_at, scan_at = self._worker.snapshot()
         now = time.monotonic()
+        lost = self._worker.lost
+        if lost:
+            raise RuntimeError(f"lio lost track ({lost}): it starts again once the robot stands still")
         if not status.get("initialized") or not state:
             raise RuntimeError("lio is starting: it calibrates the IMU for about 3 s with the robot still, then needs a sweep")
         if imu_at is None or now - imu_at > self._max_imu_age_s:
@@ -340,10 +434,13 @@ class X2LioOdometry(MovementSensor, EasyResource):
             with self._worker.lock:
                 counts = dict(self._worker.counts)
                 last_error = self._worker.last_error
+                lost = self._worker.lost
             return {
                 "running": True,
+                "lost": lost,
                 "estimator": status,
                 "counts": counts,
+                "clock": self._worker.clock(),
                 "imu_age_s": None if imu_at is None else round(now - imu_at, 3),
                 "scan_age_s": None if scan_at is None else round(now - scan_at, 3),
                 "pose": {k: round(v, 4) for k, v in state.items()},

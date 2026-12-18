@@ -9,7 +9,7 @@
 //   int   lio_add_cloud(h, t_first, xyz, rel_times, n)   1 if registered
 //   void  lio_pose(h, out[17])               observer state (see POSE_FIELDS in lio/__init__.py)
 //   void  lio_lidar_pose(h, out[17])         last scan registration
-//   void  lio_status(h, out[N])              see STATUS_FIELDS in lio/__init__.py
+//   void  lio_status(h, out[32])             see STATUS_FIELDS in lio/__init__.py
 //   void  lio_free(h)
 //
 // Calls on one handle must not overlap; the Python side holds a lock.
@@ -74,6 +74,10 @@ const std::map<std::string, std::function<void(lio::Params&, double)>>& setters(
     put(m, "dlio_exact_interp", &lio::Params::dlio_exact_interp);
     put(m, "keyframe_by_view", &lio::Params::keyframe_by_view);
     put(m, "max_keyframes", &lio::Params::max_keyframes);
+    put(m, "geo_bounded", &lio::Params::geo_bounded);
+    put(m, "geo_bias_max_dt", &lio::Params::geo_bias_max_dt);
+    put(m, "imu_max_dt", &lio::Params::imu_max_dt);
+    put(m, "max_speed", &lio::Params::max_speed);
     return m;
   }();
   return table;
@@ -159,17 +163,18 @@ void lio_lidar_pose(void* h, double* out) {
 void lio_status(void* h, double* out) {
   auto* hd = static_cast<Handle*>(h);
   if (!hd->lio) {
-    std::memset(out, 0, sizeof(double) * 24);
+    std::memset(out, 0, sizeof(double) * 32);
     return;
   }
   const lio::Status& s = hd->lio->status();
-  const double vals[24] = {
+  const double vals[32] = {
       double(s.frames), double(s.registered), double(s.skipped_no_imu), double(s.skipped_few_points),
       double(s.skipped_stale), double(s.bad_time_sync), double(s.imu_extrapolated), double(s.imu_samples),
       s.imu_calibrated ? 1.0 : 0.0, s.initialized ? 1.0 : 0.0, double(s.keyframes), double(s.submap_keyframes),
       double(s.submap_points), double(s.source_points), double(s.raw_points), s.last_fitness,
       double(s.last_iterations), double(s.last_correspondences), s.last_converged ? 1.0 : 0.0, s.last_ms,
-      s.total_ms, s.keyframe_thresh_dist, s.max_corr_dist, double(s.keyframes_dropped)};
+      s.total_ms, s.keyframe_thresh_dist, s.max_corr_dist, double(s.keyframes_dropped),
+      double(s.imu_gaps), double(s.imu_bad), double(s.recoveries), 0.0, 0.0, 0.0, 0.0, 0.0};
   std::memcpy(out, vals, sizeof(vals));
 }
 

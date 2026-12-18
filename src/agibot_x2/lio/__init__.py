@@ -48,6 +48,9 @@ STATUS_FIELDS = (
     "keyframe_thresh_dist",
     "max_corr_dist",
     "keyframes_dropped",
+    "imu_gaps",
+    "imu_bad",
+    "recoveries",
 )
 _BOOLS = {"imu_calibrated", "initialized", "last_converged"}
 _FLOATS = {"last_fitness", "last_ms", "total_ms", "keyframe_thresh_dist", "max_corr_dist"}
@@ -136,7 +139,7 @@ class Lio:
         if not self._lib.lio_start(self._h):
             raise RuntimeError("lio failed to start")
         self._pose_buf = (ctypes.c_double * 17)()
-        self._status_buf = (ctypes.c_double * 24)()
+        self._status_buf = (ctypes.c_double * 32)()
 
     def close(self) -> None:
         with self._lock:

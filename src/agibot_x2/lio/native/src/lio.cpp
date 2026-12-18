@@ -181,6 +181,11 @@ void Lio::add_imu(double stamp, const Eigen::Vector3f& gyro, const Eigen::Vector
   if (stamp <= last_imu_stamp_seen_) {
     return;
   }
+  // PORT ADDITION (13): a sample that is not a number would make the state one.
+  if (!std::isfinite(stamp) || !gyro.allFinite() || !accel.allFinite()) {
+    status_.imu_bad++;
+    return;
+  }
   last_imu_stamp_seen_ = stamp;
   first_imu_received_ = true;
 
@@ -219,6 +224,7 @@ void Lio::add_imu(double stamp, const Eigen::Vector3f& gyro, const Eigen::Vector
         state_.q = grav_q;
         T_.block<3, 3>(0, 0) = state_.q.toRotationMatrix();
         lidarPose_.q = state_.q;
+        q_start_ = state_.q;
       }
 
       if (params_.calibrate_accel) {
@@ -258,9 +264,23 @@ void Lio::add_imu(double stamp, const Eigen::Vector3f& gyro, const Eigen::Vector
   }
   status_.imu_samples++;
 
+  // PORT ADDITION (12): a sample that comes after a gap is not applied over the gap.
+  const bool after_gap = params_.imu_max_dt > 0 && dt > params_.imu_max_dt;
+  if (after_gap) {
+    status_.imu_gaps++;
+  }
+
   if (first_opt_done_) {
-    // Geometric Observer: Propagate State
-    propagateState(imu_meas_);
+    if (after_gap) {
+      state_stamp_ = stamp;
+    } else {
+      // Geometric Observer: Propagate State
+      propagateState(imu_meas_);
+      // PORT ADDITION (13): the state can run away between sweeps too.
+      if (runaway(stamp)) {
+        recover(prev_scan_stamp_);
+      }
+    }
   }
 }
 
@@ -333,11 +353,22 @@ bool Lio::add_cloud(double t_first_point, const float* xyz, const float* rel_tim
     buildKeyframesAndSubmap(state_);
     status_.initialized = true;
     status_.keyframes = static_cast<int>(keyframes_.size());
+    checkpoint();
     return false;
   }
 
   // Get the next pose via IMU + S2M + GEO
   getNextPose();
+
+  // PORT ADDITION (13): a pose the robot cannot have reached is undone, before this
+  // sweep can become a keyframe.
+  if (runaway(scan_stamp_)) {
+    recover(scan_stamp_);
+    status_.keyframes = static_cast<int>(keyframes_.size());
+    status_.submap_keyframes = static_cast<int>(submap_kf_idx_prev_.size());
+    status_.submap_points = submap_cloud_ ? static_cast<int>(submap_cloud_->size()) : 0;
+    return false;
+  }
 
   // Update current keyframe poses and map
   updateKeyframes();
@@ -367,6 +398,7 @@ bool Lio::add_cloud(double t_first_point, const float* xyz, const float* rel_tim
   status_.max_corr_dist = gicp_.maxCorrespondenceDistance();
   status_.gyro_bias = state_.b_gyro;
   status_.accel_bias = state_.b_accel;
+  checkpoint();
   return true;
 }
 
@@ -504,7 +536,12 @@ void Lio::initializeInputTarget() {
   prev_scan_stamp_ = scan_stamp_;
 
   // keep history of keyframes
+  addKeyframe();
+}
+
+void Lio::addKeyframe() {
   keyframes_.push_back(Keyframe{lidarPose_, current_scan_, gicp_.getSourceCovariances(), T_corr_});
+  keyframes_.back().seq = ++keyframe_seq_;
 }
 
 void Lio::setInputSource() {
@@ -554,10 +591,20 @@ bool Lio::imuMeasFromTimeRange(double start_time, double end_time, std::vector<I
   }
   --it_b;  // newest sample with stamp < start_time
 
+  // PORT ADDITION (12): no integrating across a gap in the samples.
+  const double max_dt = params_.imu_max_dt;
+  auto has_gap = [max_dt](const std::vector<ImuMeas>& v) {
+    if (max_dt <= 0) return false;
+    for (size_t k = 1; k < v.size(); k++) {
+      if (v[k].dt > max_dt) return true;
+    }
+    return false;
+  };
+
   auto it_e = std::lower_bound(imu_buffer_.begin(), imu_buffer_.end(), end_time, by_stamp);
   if (it_e != imu_buffer_.end()) {
     out.assign(it_b, it_e + 1);
-    return out.size() >= 2;
+    return out.size() >= 2 && !has_gap(out);
   }
 
   // PORT CHANGE (5): DLIO waits here for IMU data past end_time. We cannot wait,
@@ -574,7 +621,7 @@ bool Lio::imuMeasFromTimeRange(double start_time, double end_time, std::vector<I
     out.push_back(synth);
   }
   status_.imu_extrapolated++;
-  return out.size() >= 2;
+  return out.size() >= 2 && !has_gap(out);
 }
 
 Lio::Frames Lio::integrateImu(double start_time, Eigen::Quaternionf q_init, Eigen::Vector3f p_init,
@@ -794,24 +841,45 @@ void Lio::updateState() {
   double abias_max = params_.geo_abias_max;
   double gbias_max = params_.geo_gbias_max;
 
+  // PORT CHANGE (11): each correction is gain * dt * error. Bounded, a late sweep
+  // moves the position and the orientation at most onto the registration, the
+  // velocity by at most half of error / dt, and the biases as for a sweep
+  // geo_bias_max_dt late. Position and velocity errors then shrink by 0.7 to 0.8 a
+  // sweep whatever its lateness, as they do in DLIO at 0.1 s; unbounded they grow
+  // from 0.4 s on. For sweeps up to 0.2 s apart these are DLIO's own factors.
+  double kp = dt * params_.geo_Kp;
+  double kv = dt * params_.geo_Kv;
+  double kq = dt * params_.geo_Kq;
+  double dt_b = dt;
+  if (params_.geo_bounded) {
+    kp = std::min(kp, 1.0);
+    kq = std::min(kq, 1.0);
+    if (dt > 0) {
+      kv = std::min(kv, 0.5 / dt);
+    }
+    if (params_.geo_bias_max_dt > 0) {
+      dt_b = std::min(dt, params_.geo_bias_max_dt);
+    }
+  }
+
   // Update accel bias
-  state_.b_accel -= dt * params_.geo_Kab * err_body;
+  state_.b_accel -= dt_b * params_.geo_Kab * err_body;
   state_.b_accel = state_.b_accel.array().min(abias_max).max(-abias_max);
 
   // Update gyro bias
-  state_.b_gyro[0] -= dt * params_.geo_Kgb * qe.w() * qe.x();
-  state_.b_gyro[1] -= dt * params_.geo_Kgb * qe.w() * qe.y();
-  state_.b_gyro[2] -= dt * params_.geo_Kgb * qe.w() * qe.z();
+  state_.b_gyro[0] -= dt_b * params_.geo_Kgb * qe.w() * qe.x();
+  state_.b_gyro[1] -= dt_b * params_.geo_Kgb * qe.w() * qe.y();
+  state_.b_gyro[2] -= dt_b * params_.geo_Kgb * qe.w() * qe.z();
   state_.b_gyro = state_.b_gyro.array().min(gbias_max).max(-gbias_max);
 
   // Update state
-  state_.p += dt * params_.geo_Kp * err;
-  state_.v_lin_w += dt * params_.geo_Kv * err;
+  state_.p += kp * err;
+  state_.v_lin_w += kv * err;
 
-  state_.q.w() += dt * params_.geo_Kq * qcorr.w();
-  state_.q.x() += dt * params_.geo_Kq * qcorr.x();
-  state_.q.y() += dt * params_.geo_Kq * qcorr.y();
-  state_.q.z() += dt * params_.geo_Kq * qcorr.z();
+  state_.q.w() += kq * qcorr.w();
+  state_.q.x() += kq * qcorr.x();
+  state_.q.y() += kq * qcorr.y();
+  state_.q.z() += kq * qcorr.z();
   state_.q.normalize();
 
   // store previous pose, orientation, and velocity
@@ -956,7 +1024,7 @@ void Lio::updateKeyframes() {
   }
 
   if (newKeyframe) {
-    keyframes_.push_back(Keyframe{lidarPose_, current_scan_, gicp_.getSourceCovariances(), T_corr_});
+    addKeyframe();
   }
 }
 
@@ -1224,6 +1292,131 @@ void Lio::buildKeyframesAndSubmap(const State& vehicle_state) {
   pruneKeyframes(vehicle_state);
 
   buildSubmap(vehicle_state);
+}
+
+// --------------------------------------------------------------------------
+// Runaway check and recovery (PORT ADDITION (13))
+
+namespace {
+// How old the checkpoint is that a pose is checked against and gone back to: long
+// enough that a runaway has not reached it, short enough that the robot is still near.
+constexpr double kCheckpointAge = 1.0;
+// A registration can be off by a few tenths of a meter and correct itself on the next sweep.
+constexpr double kRunawaySlack = 1.0;
+}  // namespace
+
+void Lio::checkpoint() {
+  Checkpoint c;
+  c.scan_stamp = scan_stamp_;
+  c.state_stamp = first_opt_done_ ? state_stamp_ : scan_stamp_;
+  c.state = state_;
+  c.lidar = lidarPose_;
+  c.keyframe_seq = keyframe_seq_;
+  checkpoints_.push_back(c);
+  // keep one checkpoint at least kCheckpointAge old, and the newer ones
+  while (checkpoints_.size() >= 2 && checkpoints_[1].scan_stamp <= scan_stamp_ - kCheckpointAge) {
+    checkpoints_.pop_front();
+  }
+}
+
+bool Lio::runaway(double stamp) const {
+  if (!state_.p.allFinite() || !state_.q.coeffs().allFinite() || !state_.v_lin_w.allFinite() ||
+      !lidarPose_.p.allFinite() || !lidarPose_.q.coeffs().allFinite()) {
+    return true;
+  }
+  if (params_.max_speed <= 0 || checkpoints_.empty()) {
+    return false;
+  }
+  const Checkpoint& ref = checkpoints_.front();
+  const double limit = params_.max_speed * std::max(0.0, stamp - ref.scan_stamp) + kRunawaySlack;
+  return (state_.p - ref.state.p).norm() > limit || (lidarPose_.p - ref.lidar.p).norm() > limit;
+}
+
+// Back to the oldest checkpoint: its position and biases, at rest, turned by what the
+// gyro measured since (a robot that was turning is facing elsewhere now, and the next
+// registration starts from this pose). scan_time is the time the lidar pose is for.
+void Lio::recover(double scan_time) {
+  status_.recoveries++;
+
+  Pose pose;  // at the newest IMU sample
+  Pose at_scan;
+  Eigen::Vector3f b_gyro = Eigen::Vector3f::Zero();
+  Eigen::Vector3f b_accel = Eigen::Vector3f::Zero();
+  long keep_seq = keyframe_seq_;
+
+  if (!checkpoints_.empty()) {
+    const Checkpoint ref = checkpoints_.front();
+    pose.p = ref.state.p;
+    pose.q = ref.state.q;
+    at_scan = pose;
+    b_gyro = ref.state.b_gyro;
+    b_accel = ref.state.b_accel;
+    keep_seq = ref.keyframe_seq;
+    for (const auto& m : imu_buffer_) {
+      if (m.stamp <= ref.state_stamp) continue;
+      if (params_.imu_max_dt > 0 && m.dt > params_.imu_max_dt) continue;
+      pose.q = quatStep(pose.q, m.ang_vel, m.dt);
+      pose.q.normalize();
+      if (m.stamp <= scan_time) {
+        at_scan.q = pose.q;
+      }
+    }
+  } else {
+    // nothing to go back to: where it is if that is a place, else where it started
+    const bool ok = state_.p.allFinite() && state_.q.coeffs().allFinite();
+    pose.p = ok ? state_.p : Eigen::Vector3f::Zero();
+    pose.q = ok ? state_.q : q_start_;
+    at_scan = pose;
+    if (state_.b_gyro.allFinite() && state_.b_accel.allFinite()) {
+      b_gyro = state_.b_gyro;
+      b_accel = state_.b_accel;
+    }
+  }
+
+  state_ = State();
+  state_.p = pose.p;
+  state_.q = pose.q;
+  state_.b_gyro = b_gyro;
+  state_.b_accel = b_accel;
+  if (!imu_buffer_.empty()) {
+    state_stamp_ = imu_buffer_.back().stamp;
+  }
+
+  lidarPose_ = at_scan;
+  T_ = Eigen::Matrix4f::Identity();
+  T_.block<3, 3>(0, 0) = lidarPose_.q.toRotationMatrix();
+  T_.block<3, 1>(0, 3) = lidarPose_.p;
+  T_prior_ = T_;
+  T_corr_ = Eigen::Matrix4f::Identity();
+
+  geo_prev_p_ = state_.p;
+  geo_prev_q_ = state_.q;
+  geo_prev_vel_.setZero();
+  prev_scan_stamp_ = scan_time;
+
+  // the keyframes made since are where the runaway put them
+  const size_t before = keyframes_.size();
+  keyframes_.erase(std::remove_if(keyframes_.begin(), keyframes_.end(),
+                                  [keep_seq](const Keyframe& k) { return k.seq > keep_seq; }),
+                   keyframes_.end());
+  if (keyframes_.size() != before || num_processed_keyframes_ > static_cast<int>(keyframes_.size())) {
+    num_processed_keyframes_ = std::min(num_processed_keyframes_, static_cast<int>(keyframes_.size()));
+    keyframe_convex_.clear();
+    keyframe_concave_.clear();
+    submap_kf_idx_prev_.assign(1, -1);
+  }
+  if (!keyframes_.empty()) {
+    buildKeyframesAndSubmap(state_);
+  }
+
+  checkpoints_.clear();
+  Checkpoint c;
+  c.scan_stamp = scan_time;
+  c.state_stamp = state_stamp_;
+  c.state = state_;
+  c.lidar = lidarPose_;
+  c.keyframe_seq = keyframe_seq_;
+  checkpoints_.push_back(c);
 }
 
 // --------------------------------------------------------------------------

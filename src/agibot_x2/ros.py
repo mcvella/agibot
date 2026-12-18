@@ -319,8 +319,10 @@ class Stream:
     def take_all(self, limit: int = 10000) -> List[Tuple[Any, float]]:
         """``(message, wall-clock arrival seconds)`` for every message since the last call, oldest first."""
         out: List[Tuple[Any, float]] = []
+        sources = 0
         with self._lock:
             for sub in self._subs:
+                before = len(out)
                 while len(out) < limit:
                     with sub.handle:
                         got = sub.handle.take_message(sub.msg_type, True)
@@ -329,7 +331,12 @@ class Stream:
                     raw, info = got
                     received = int(info.get("received_timestamp", 0) or 0) / 1e9
                     out.append((self._deserialize(raw, self._cls), received))
-        out.sort(key=lambda m: m[1])
+                sources += len(out) > before
+        # One subscription hands its messages over in the order they came. Only messages from
+        # two are put in order by arrival time, which is the wall clock: a step of it would
+        # reorder them.
+        if sources > 1:
+            out.sort(key=lambda m: m[1])
         return out
 
 

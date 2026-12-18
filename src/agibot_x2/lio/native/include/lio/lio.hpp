@@ -70,6 +70,32 @@
 //     submap of all of them: one X2 held 9,000 keyframes and 8 GB. Past the cap
 //     the keyframes farthest from the robot are dropped; the submap is built
 //     from the nearest ones, so those stay.
+// 11. The observer's corrections are bounded (Params::geo_bounded, on by
+//     default). DLIO applies gain * dt * error with dt the time since the last
+//     registered sweep, which is sound for sweeps 0.1 s apart. For a sweep that
+//     comes late, Kp * dt passes 1 at 0.22 s and 2 at 0.44 s: the position
+//     overshoots the registration, further with every late sweep, and the
+//     estimate runs away. A busy robot delivers sweeps 0.5 s apart, a gap makes
+//     it seconds. Bounded, position and orientation move at most onto the
+//     registration, velocity by at most half the error over the time it built
+//     up in, and the biases as for a sweep geo_bias_max_dt late: the error then
+//     shrinks every sweep however late it is. Sweeps up to 0.2 s apart are
+//     corrected exactly as in DLIO.
+// 12. IMU samples are not integrated across a gap (Params::imu_max_dt, 0.5 s;
+//     0 integrates everything, as DLIO does). One sample after a gap would be
+//     applied over the whole gap: 5 s of one noisy acceleration is meters. The
+//     state holds over the gap instead, and a sweep whose time range contains
+//     one is registered from the last pose without deskew.
+// 13. A runaway is caught and undone (Params::max_speed, 3 m/s; 0 turns the
+//     check off). DLIO has no check on its own estimate: once a registration or
+//     the observer goes wrong, the error feeds the next prior and the pose
+//     leaves at any speed. After every registration, and every IMU step, the
+//     pose is compared with a checkpoint about a second old: farther from it
+//     than max_speed allows (plus 1 m for a bad registration that corrects
+//     itself), or not a number, is a runaway. The estimator then goes back to
+//     that checkpoint's position and biases, turned by what the gyro measured
+//     since, at rest; drops the keyframes made after it; and carries on in the
+//     same frame. Non-finite IMU samples are ignored.
 
 #pragma once
 
@@ -137,11 +163,15 @@ struct Params {
 
   int num_threads = 0;  // 0 = OpenMP max (1 without OpenMP)
 
-  // Port-specific (see header comment, items 5, 6, 9 and 10).
+  // Port-specific (see header comment, items 5, 6 and 9 to 13).
   bool imu_extrapolate = true;
   bool dlio_exact_interp = false;
   bool keyframe_by_view = false;
   int max_keyframes = 500;  // 0: no cap
+  bool geo_bounded = true;
+  double geo_bias_max_dt = 0.2;
+  double imu_max_dt = 0.5;  // 0: no limit
+  double max_speed = 3.0;   // m/s; 0: no runaway check
 };
 
 struct PoseOut {
@@ -161,6 +191,9 @@ struct Status {
   long bad_time_sync = 0;       // IMU integration failed: deskew/prior fell back to last pose
   long imu_extrapolated = 0;    // sweeps whose end was past the newest IMU sample
   long imu_samples = 0;
+  long imu_gaps = 0;            // samples more than imu_max_dt after the one before
+  long imu_bad = 0;             // samples with a value that is not a number
+  long recoveries = 0;          // runaways undone (max_speed)
   bool imu_calibrated = false;
   bool initialized = false;     // first keyframe set
   int keyframes = 0;
@@ -230,6 +263,15 @@ class Lio {
     PointsConstPtr cloud;
     std::shared_ptr<const CovarianceList> normals;
     Eigen::Matrix4f T_corr;
+    long seq = 0;  // order of creation, from 1
+  };
+  // The estimate after a registered sweep, to go back to (header comment, item 13).
+  struct Checkpoint {
+    double scan_stamp = 0.0;   // the sweep's time: lidar is the pose then
+    double state_stamp = 0.0;  // the newest IMU sample's time: state is the pose then
+    State state;
+    Pose lidar;
+    long keyframe_seq = 0;     // the newest keyframe then
   };
   using Frames = std::vector<Eigen::Matrix4f, Eigen::aligned_allocator<Eigen::Matrix4f>>;
 
@@ -254,6 +296,10 @@ class Lio {
   void computeConcaveHull();
   void pushSubmapIndices(const std::vector<float>& dists, int k, const std::vector<int>& frames);
   void pruneKeyframes(const State& vehicle_state);
+  void addKeyframe();
+  void checkpoint();
+  bool runaway(double stamp) const;
+  void recover(double scan_time);
   void buildSubmap(const State& vehicle_state);
   void buildKeyframesAndSubmap(const State& vehicle_state);
 
@@ -272,6 +318,9 @@ class Lio {
 
   // Keyframes
   std::vector<Keyframe> keyframes_;
+  long keyframe_seq_ = 0;
+  std::deque<Checkpoint> checkpoints_;  // oldest first; the front is about a second old
+  Eigen::Quaternionf q_start_ = Eigen::Quaternionf::Identity();  // gravity-aligned start
   int num_processed_keyframes_ = 0;
   std::vector<int> keyframe_convex_;
   std::vector<int> keyframe_concave_;
