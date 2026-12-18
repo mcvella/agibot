@@ -88,6 +88,23 @@ def test_a_narrow_sideways_lidar_with_a_fast_imu_follows_the_robot():
     assert status["registered"] >= 0.8 * status["frames"]
     assert np.all(np.isfinite(pos))
     assert pos.mean() < 0.10 and rot.mean() < 1.0
+    # A few keyframes, far under the cap: none is dropped.
+    assert 1 <= status["keyframes"] <= 10 and status["keyframes_dropped"] == 0
+
+
+@needs_lib
+def test_past_the_keyframe_cap_the_far_keyframes_go_and_the_robot_is_still_followed():
+    # One X2 whose estimate ran away kept a keyframe for every sweep: 9,000 of them and 8 GB.
+    # Here the cap is one, so every new keyframe drops the one the robot has left behind.
+    odo = lio.Lio({"keyframe_by_view": 1, "max_keyframes": 1}, lidar_mount=X2_LIDAR, imu_mount=X2_IMU)
+    pos, rot = _run(odo, 200.0)
+    status = odo.status()
+    assert status["keyframes"] == 1
+    assert status["keyframes_dropped"] >= 2
+    assert status["submap_keyframes"] == 1
+    assert status["registered"] >= 0.8 * status["frames"]
+    assert np.all(np.isfinite(pos))
+    assert pos.mean() < 0.10 and rot.mean() < 1.0
 
 
 @needs_lib

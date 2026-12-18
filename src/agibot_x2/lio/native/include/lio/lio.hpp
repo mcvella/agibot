@@ -63,6 +63,13 @@
 //     same way. DLIO assumes a 360 deg lidar, where turning in place reveals
 //     nothing new; with a ~100 deg view the scan-to-submap overlap collapses
 //     after a turn (seen in tests/test_synthetic.py).
+// 10. A cap on the keyframes kept (Params::max_keyframes, default 500; 0 keeps
+//     them all, as DLIO does). DLIO holds every keyframe's cloud and covariances
+//     for the whole run. Walking, that stays small: 20 keyframes after 46 m on
+//     an X2. An estimate that runs away makes a keyframe of every sweep and a
+//     submap of all of them: one X2 held 9,000 keyframes and 8 GB. Past the cap
+//     the keyframes farthest from the robot are dropped; the submap is built
+//     from the nearest ones, so those stay.
 
 #pragma once
 
@@ -130,10 +137,11 @@ struct Params {
 
   int num_threads = 0;  // 0 = OpenMP max (1 without OpenMP)
 
-  // Port-specific (see header comment, items 5, 6 and 9).
+  // Port-specific (see header comment, items 5, 6, 9 and 10).
   bool imu_extrapolate = true;
   bool dlio_exact_interp = false;
   bool keyframe_by_view = false;
+  int max_keyframes = 500;  // 0: no cap
 };
 
 struct PoseOut {
@@ -156,6 +164,7 @@ struct Status {
   bool imu_calibrated = false;
   bool initialized = false;     // first keyframe set
   int keyframes = 0;
+  long keyframes_dropped = 0;   // removed by the cap (max_keyframes)
   int submap_keyframes = 0;
   int submap_points = 0;
   int source_points = 0;        // last scan after voxel filter
@@ -244,6 +253,7 @@ class Lio {
   void computeConvexHull();
   void computeConcaveHull();
   void pushSubmapIndices(const std::vector<float>& dists, int k, const std::vector<int>& frames);
+  void pruneKeyframes(const State& vehicle_state);
   void buildSubmap(const State& vehicle_state);
   void buildKeyframesAndSubmap(const State& vehicle_state);
 

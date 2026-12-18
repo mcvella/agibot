@@ -73,6 +73,7 @@ const std::map<std::string, std::function<void(lio::Params&, double)>>& setters(
     put(m, "imu_extrapolate", &lio::Params::imu_extrapolate);
     put(m, "dlio_exact_interp", &lio::Params::dlio_exact_interp);
     put(m, "keyframe_by_view", &lio::Params::keyframe_by_view);
+    put(m, "max_keyframes", &lio::Params::max_keyframes);
     return m;
   }();
   return table;
@@ -168,7 +169,7 @@ void lio_status(void* h, double* out) {
       s.imu_calibrated ? 1.0 : 0.0, s.initialized ? 1.0 : 0.0, double(s.keyframes), double(s.submap_keyframes),
       double(s.submap_points), double(s.source_points), double(s.raw_points), s.last_fitness,
       double(s.last_iterations), double(s.last_correspondences), s.last_converged ? 1.0 : 0.0, s.last_ms,
-      s.total_ms, s.keyframe_thresh_dist, s.max_corr_dist, 0.0};
+      s.total_ms, s.keyframe_thresh_dist, s.max_corr_dist, double(s.keyframes_dropped)};
   std::memcpy(out, vals, sizeof(vals));
 }
 

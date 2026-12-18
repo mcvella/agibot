@@ -47,6 +47,7 @@ STATUS_FIELDS = (
     "total_ms",
     "keyframe_thresh_dist",
     "max_corr_dist",
+    "keyframes_dropped",
 )
 _BOOLS = {"imu_calibrated", "initialized", "last_converged"}
 _FLOATS = {"last_fitness", "last_ms", "total_ms", "keyframe_thresh_dist", "max_corr_dist"}

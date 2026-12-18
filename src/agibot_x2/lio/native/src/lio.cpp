@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <numeric>
 #include <queue>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -1142,6 +1143,65 @@ void Lio::buildSubmap(const State& vehicle_state) {
   }
 }
 
+// PORT ADDITION (10): DLIO keeps every keyframe. Past Params::max_keyframes, drop
+// the keyframes farthest from the robot (the oldest first among equals). The submap
+// is built from the nearest keyframes, of all of them and of the two hulls, so the
+// far ones are those registration can do without. The newest keyframe always stays.
+void Lio::pruneKeyframes(const State& vehicle_state) {
+  const int n = static_cast<int>(keyframes_.size());
+  const int cap = params_.max_keyframes;
+  if (cap <= 0 || n <= cap) {
+    return;
+  }
+
+  // every keyframe but the newest, with its distance from the robot; a distance
+  // that is not a number (a pose that ran away) counts as farther than any other
+  std::vector<std::pair<float, int>> by_dist;
+  by_dist.reserve(n - 1);
+  for (int i = 0; i < n - 1; i++) {
+    const float d = (vehicle_state.p - keyframes_[i].pose.p).norm();
+    by_dist.emplace_back(std::isfinite(d) ? d : std::numeric_limits<float>::infinity(), i);
+  }
+  const int drop = n - cap;  // at most n - 1, since cap is at least 1
+  std::partial_sort(by_dist.begin(), by_dist.begin() + drop, by_dist.end(),
+                    [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
+                      return a.first > b.first || (a.first == b.first && a.second < b.second);
+                    });
+
+  // where each keyframe that stays moves to
+  std::vector<int> new_index(n, 0);
+  for (int i = 0; i < drop; i++) {
+    new_index[by_dist[i].second] = -1;
+  }
+  int kept = 0;
+  for (int i = 0; i < n; i++) {
+    if (new_index[i] < 0) continue;
+    if (kept != i) keyframes_[kept] = std::move(keyframes_[i]);
+    new_index[i] = kept++;
+  }
+  keyframes_.resize(kept);
+  num_processed_keyframes_ = kept;
+  status_.keyframes_dropped += drop;
+
+  // The hulls are computed again by buildSubmap; their old indices mean nothing now.
+  keyframe_convex_.clear();
+  keyframe_concave_.clear();
+
+  // The last submap's keyframes under their new indices, so an unchanged submap is
+  // not built again. If one of them was dropped, no index list matches: build it.
+  bool in_submap_dropped = false;
+  for (auto& k : submap_kf_idx_prev_) {
+    if (k < 0 || k >= n || new_index[k] < 0) {
+      in_submap_dropped = true;
+      break;
+    }
+    k = new_index[k];
+  }
+  if (in_submap_dropped) {
+    submap_kf_idx_prev_.assign(1, -1);
+  }
+}
+
 void Lio::buildKeyframesAndSubmap(const State& vehicle_state) {
   // transform the new keyframe(s) and associated covariance list(s)
   for (int i = num_processed_keyframes_; i < static_cast<int>(keyframes_.size()); i++) {
@@ -1160,6 +1220,8 @@ void Lio::buildKeyframesAndSubmap(const State& vehicle_state) {
     keyframes_[i].cloud = transformed_keyframe;
     keyframes_[i].normals = transformed_covariances;
   }
+
+  pruneKeyframes(vehicle_state);
 
   buildSubmap(vehicle_state);
 }
