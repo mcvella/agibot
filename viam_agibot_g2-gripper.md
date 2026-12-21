@@ -14,6 +14,9 @@ whether something is held. That's a guess: closing on nothing also pushes hard (
 22 on the omnipicker, against about 1 when open), so the gripper is holding something when its
 effort is at least `holding_effort` and it stopped more than `closed_tolerance` short of closed.
 
+The two grippers move one after the other: the controller drops one hand's command while the other
+hand is moving, so a second move waits for the first to settle.
+
 ## Configuration
 
 ```json
@@ -35,7 +38,7 @@ effort is at least `holding_effort` and it stopped more than `closed_tolerance` 
 
 ## Percent open
 
-`SetPercentOpen` and `GetPercentOpen` are supported: 0.0 is `closed_position` (where `grab` goes) and 1.0 is `open_position` (where `open` goes). `SetPercentOpen` waits like `open` and `grab`; a new target or `stop` ends the move in flight.
+`SetPercentOpen` and `GetPercentOpen` are supported: 0.0 is `closed_position` (where `grab` goes) and 1.0 is `open_position` (where `open` goes); `SetPercentOpen` rejects a value outside 0.0..1.0. `SetPercentOpen` waits like `open` and `grab`; a new target or `stop` ends the move in flight.
 
 ## DoCommand
 

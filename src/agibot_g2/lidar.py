@@ -182,6 +182,11 @@ def to_pcd(cloud: Any, crop: Optional[Crop] = None) -> bytes:
     out, names = to_points(cloud)
     if crop is not None:
         out = crop_points(out, crop)
+    return pcd(out, names)
+
+
+def pcd(out: np.ndarray, names: Sequence[str] = ("x", "y", "z")) -> bytes:
+    """A binary PCD of float32 points, one column per name."""
     count = len(out)
     k = len(names)
     header = (
@@ -196,7 +201,7 @@ def to_pcd(cloud: Any, crop: Optional[Crop] = None) -> bytes:
         f"POINTS {count}\n"
         "DATA binary\n"
     )
-    return header.encode() + out.tobytes()
+    return header.encode() + np.ascontiguousarray(out, dtype=np.float32).tobytes()
 
 
 # --- 2D projections, so GetImages has something to show ---

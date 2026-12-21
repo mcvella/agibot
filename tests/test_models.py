@@ -16,12 +16,13 @@ import numpy as np
 import pytest
 from PIL import Image
 from viam.components.arm import JointPositions
+from viam.errors import NotSupportedError
 from viam.media.video import CameraMimeType, ViamImage
 from viam.proto.app.robot import ComponentConfig
 from viam.resource.registry import Registry
 from viam.utils import dict_to_struct
 
-from agibot_g2 import arm, base, camera, face, g2, gripper, kinematics, lidar, movement_sensor, power_sensor
+from agibot_g2 import arm, base, camera, face, g2, gripper, kinematics, lidar, movement_sensor, power_sensor, servo, ultrasonic
 from agibot_g2 import gdk as gdk_mod
 from agibot_g2.kinematics import Chain, matrix_to_quat, quat_to_ov
 from agibot_x2 import arm as x2_arm
@@ -48,6 +49,8 @@ ALL = [
     lidar.G2Lidar,
     movement_sensor.G2MovementSensor,
     power_sensor.G2PowerSensor,
+    ultrasonic.G2Ultrasonic,
+    ultrasonic.G2UltrasonicCamera,
     base.G2Base,
     face.G2Face,
     g2.G2,
@@ -184,7 +187,10 @@ _RDK_QUAT_TO_OV = [
 
 @pytest.mark.parametrize("q,want", _RDK_QUAT_TO_OV)
 def test_quat_to_ov_matches_rdk(q, want):
-    assert quat_to_ov(q) == pytest.approx(want, abs=1e-6)
+    got = quat_to_ov(q)
+    assert got[:3] == pytest.approx(want[:3], abs=1e-6)
+    # quat_to_ov is the SDK's spatialmath (Rust); near the poles its theta and the RDK's (Go) differ by ~0.001 degrees.
+    assert got[3] == pytest.approx(want[3], abs=0.01)
 
 
 def test_quat_to_ov_heading_steady_while_nearly_upright():
@@ -195,7 +201,7 @@ def test_quat_to_ov_heading_steady_while_nearly_upright():
         for lon_deg in range(-180, 180, 30):
             lon = math.radians(lon_deg)
             q = _quat_mul(_quat_mul(_rz(lon), _ry(math.radians(tilt_deg))), _rz(heading - lon))
-            assert quat_to_ov(q)[3] == pytest.approx(25, abs=1e-6)
+            assert quat_to_ov(q)[3] == pytest.approx(25, abs=0.01)  # the scrambled heading was off by tens of degrees
 
 
 def test_matrix_to_quat_matches_axis_angle():
@@ -331,15 +337,54 @@ async def test_arm_streamed_follows_timed_points(fake):
     updates = [u async for u in a.move_through_joint_positions_streamed(stream)]
     assert len(updates) == 2
     assert (await a.get_joint_positions()).values == pytest.approx([20, 0, 10], abs=1e-6)
-    sent = [math.degrees(r.joint_positions[0]) for r in fake.joint_requests]
-    # Many small steps on the way, never going backwards, rather than one jump per waypoint.
-    assert len(sent) >= 5
+    # Streaming servos the joints; joint_control_request plans and blocks per target, which stutters.
+    assert fake.joint_requests == []
+    assert all(list(r.joint_names) == fake_gdk.HEAD for r in fake.servo_requests)
+    assert all(r.control_period == servo.CONTROL_PERIOD_S for r in fake.servo_requests)
+    sent = [math.degrees(r.joint_positions[0]) for r in fake.servo_requests]
+    # About one request per servo period, never going backwards.
+    assert len(sent) >= 0.4 / servo.PERIOD_S / 2
     assert all(b >= a - 1e-9 for a, b in zip(sent, sent[1:]))
     assert any(0 < v < 20 for v in sent)
-    # Joints are timed to arrive together: joint 2 moves at half joint 0's speed.
-    mid = next(r for r in fake.joint_requests if 0 < r.joint_positions[0] < math.radians(10))
-    assert mid.joint_velocities[2] == pytest.approx(mid.joint_velocities[0] / 2, rel=0.05)
-    assert mid.joint_velocities[0] == pytest.approx(math.radians(50), rel=0.05)
+    # The joints are timed together: joint 2 is at half of joint 0 all along.
+    for r in fake.servo_requests:
+        assert r.joint_positions[2] == pytest.approx(r.joint_positions[0] / 2, abs=1e-9)
+    assert not await a.is_moving()
+
+
+async def test_arms_streaming_together_share_servo_requests(fake):
+    # The arms share one GDK object, so their joints go out in one servo request per period.
+    body, right = make(arm.G2Body), make(arm.G2RightArm)
+
+    async def stream(group, end):
+        async for _ in group.move_through_joint_positions_streamed(_batches(_points((0, [0] * len(end)), (0.4, end)))):
+            pass
+
+    await asyncio.gather(stream(body, [-5, 5, 0, 0, 0]), stream(right, [5, 0, 0, -5, 0, 0, 0]))
+    both = [r for r in fake.servo_requests if set(r.joint_names) == set(fake_gdk.BODY) | set(fake_gdk.ARM_R)]
+    assert len(both) >= 0.4 / servo.PERIOD_S / 2
+    assert fake.joint_requests == []
+
+
+async def test_arm_streamed_needs_servo_control(fake, monkeypatch):
+    from viam.errors import NotSupportedError
+
+    monkeypatch.delattr(fake_gdk, "JointServoControlReq")
+    a = make(arm.G2Head)
+    with pytest.raises(NotSupportedError):
+        async for _ in a.move_through_joint_positions_streamed(_batches(_points((0, [0, 0, 0]), (1, [10, 0, 0])))):
+            pass
+
+
+async def test_arm_streamed_fails_when_servo_fails(fake, monkeypatch):
+    def refuse(self, req, enable_low_latency=False):
+        raise RuntimeError("JointServoControlRequest failed")
+
+    monkeypatch.setattr(fake_gdk.Robot, "joint_servo_control", refuse)
+    a = make(arm.G2Head)
+    with pytest.raises(RuntimeError, match="joint servo control failed"):
+        async for _ in a.move_through_joint_positions_streamed(_batches(_points((0, [0, 0, 0]), (1, [10, 0, 0])))):
+            pass
     assert not await a.is_moving()
 
 
@@ -368,9 +413,14 @@ async def test_arm_streamed_stops(fake):
     await asyncio.sleep(0.3)
     assert await a.is_moving()
     await a.stop()
+    stopped = len(fake.servo_requests)
     with pytest.raises(RuntimeError, match="interrupted"):
         await task
     assert 0 < (await a.get_joint_positions()).values[0] < 10
+    # Ending the servo stream is the stop: no planned hold, which the GDK refuses at rest.
+    assert fake.joint_requests == []
+    await asyncio.sleep(5 * servo.PERIOD_S)
+    assert len(fake.servo_requests) <= stopped + 1
 
 
 async def test_arm_streamed_fails_when_joint_lags(fake):
@@ -453,6 +503,245 @@ async def test_read_only_body(fake):
     assert len((await b.get_joint_positions()).values) == 5
 
 
+# --- manual mode ---
+
+LOW_KP = [50.0, 50.0, 50.0, 60.0, 30.0, 30.0, 30.0]
+ROBOT_KP = [400.0, 400.0, 400.0, 500.0, 200.0, 200.0, 200.0]
+
+
+def left_targets(fake):
+    """Left arm targets the servo stream has sent, oldest first."""
+    return [list(r.joint_positions) for r in fake.servo_requests if list(r.joint_names) == fake_gdk.ARM_L]
+
+
+async def test_arm_manual_mode_follows_and_restores(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    assert (await a.get_properties()).support_manual_mode
+    assert not await a.get_manual_mode()
+    await a.set_manual_mode(True)
+    assert await a.get_manual_mode()
+    assert fake.control_mode == 3
+    assert fake.kp == LOW_KP + ROBOT_KP
+    # The arm's own position streams as its target. A sag under gravity smaller than the deadband
+    # doesn't move it: following the sag would let the arm creep down.
+    fake.joints[fake_gdk.ARM_L[1]] = math.radians(1)
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)
+    assert all(t == [0.0] * 7 for t in left_targets(fake))
+    # Someone pushes joint 1 and holds it there (a stuck joint ignores commands, like a hand would):
+    # the target follows to the pushed pose.
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.3)
+    with pytest.raises(RuntimeError, match="manual mode"):
+        await a.move_to_joint_positions(JointPositions(values=[0] * 7))
+    await a.stop()  # stop is not a way out of manual mode
+    assert await a.get_manual_mode()
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+    assert not await a.get_manual_mode()
+    assert fake.joint_requests == []  # planned moves refuse a target the arm is at
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    sent = len(fake.servo_requests)
+    await asyncio.sleep(0.05)
+    assert len(fake.servo_requests) == sent  # the stream has ended
+    assert left_targets(fake)[-1][0] == pytest.approx(0.3)  # the last target is the pushed pose
+
+
+async def test_manual_mode_follows_small_moves_until_the_arm_settles(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    monkeypatch.setattr(arm, "MANUAL_SETTLE_S", 0.05)
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3  # past the deadband: following starts
+    await asyncio.sleep(0.03)
+    fake.joints[fake_gdk.ARM_L[0]] = 0.31  # a small move while following is followed too
+    await asyncio.sleep(0.03)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.31)
+    await asyncio.sleep(0.15)  # still for longer than MANUAL_SETTLE_S: back to the deadband
+    fake.joints[fake_gdk.ARM_L[0]] = 0.32
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][0] == pytest.approx(0.31)
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+
+
+async def test_manual_mode_clamps_targets_to_joint_limits(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    upper = a.chain.movable[5].upper
+    await a.set_manual_mode(True)
+    # Joint 6 pushed against its end stop reads past its limit; the GDK refuses that as a target.
+    fake.stuck_joint = fake_gdk.ARM_L[5]
+    fake.joints[fake_gdk.ARM_L[5]] = upper + 0.01
+    await asyncio.sleep(0.05)
+    assert left_targets(fake)[-1][5] == pytest.approx(upper)
+    assert await a.get_manual_mode()
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+
+
+async def test_manual_mode_needs_servo_control(fake, monkeypatch):
+    monkeypatch.setattr(servo, "supported", lambda: False)
+    a = make(arm.G2LeftArm)
+    assert not (await a.get_properties()).support_manual_mode
+    with pytest.raises(NotSupportedError):
+        await a.set_manual_mode(True)
+    assert fake.control_mode == 1
+
+
+async def test_manual_mode_enable_failure_returns_to_position_mode(fake, monkeypatch):
+    def refuse(self, impedances, control_group):
+        raise RuntimeError("SetJointImpedance failed")
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", refuse)
+    a = make(arm.G2LeftArm)
+    with pytest.raises(RuntimeError, match="SetJointImpedance"):
+        await a.set_manual_mode(True)
+    assert fake.control_mode == 1
+    assert not await a.get_manual_mode()
+
+
+async def test_manual_mode_ends_when_controller_leaves_impedance(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.control_mode = 1  # e.g. collision detection tripped it back to position control
+    assert not await a.get_manual_mode()
+    assert a._manual_task is None
+    assert fake.cleared == ["mode3"]  # the controller chose the mode; we don't switch it again
+    await a.move_to_joint_positions(JointPositions(values=[0.1] + [0] * 6))  # moves work again
+
+
+async def test_close_leaves_manual_mode(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    await a.close()
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    await a.close()  # idempotent
+
+
+async def test_manual_mode_reenable_after_cancelled_leave_restarts_follow(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    original = fake_gdk.Robot.set_joint_impedance
+
+    def slow(self, impedances, control_group):
+        time.sleep(0.2)
+        return original(self, impedances, control_group)
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", slow)
+    task = asyncio.create_task(a.set_manual_mode(False))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    await a.set_manual_mode(True)
+    assert a._manual_task is not None
+    fake.stuck_joint = fake_gdk.ARM_L[0]
+    fake.joints[fake_gdk.ARM_L[0]] = 0.3
+    await asyncio.sleep(0.05)
+    assert fake.servo_requests[-1].joint_positions[0] == pytest.approx(0.3)
+    fake.stuck_joint = None
+    await a.set_manual_mode(False)
+    await asyncio.sleep(0.25)  # the cancelled slow call's worker thread finishes inside the test
+
+
+async def test_manual_mode_restores_robot_stiffness_after_controller_left(fake):
+    a = make(arm.G2LeftArm)
+    await a.set_manual_mode(True)
+    fake.control_mode = 1
+    assert not await a.get_manual_mode()
+    assert fake.kp[:7] == LOW_KP  # the restore was refused outside mode 3
+    await a.set_manual_mode(True)
+    await a.set_manual_mode(False)
+    assert fake.kp == ROBOT_KP * 2
+    assert fake.control_mode == 1
+
+
+async def test_manual_mode_overlapping_enable_and_disable_leave_no_follow_task(fake, monkeypatch):
+    monkeypatch.setattr(arm, "MANUAL_FOLLOW_PERIOD_S", 0.01)
+    a = make(arm.G2LeftArm)
+    await asyncio.gather(a.set_manual_mode(True), a.set_manual_mode(False))
+    await asyncio.sleep(0.05)
+    if await a.get_manual_mode():
+        await a.set_manual_mode(False)
+    sent = len(fake.servo_requests)
+    fake.joints[fake_gdk.ARM_L[0]] += 0.3
+    await asyncio.sleep(0.05)
+    assert len(fake.servo_requests) == sent
+
+
+async def test_manual_mode_cancelled_enable_restores_robot(fake, monkeypatch):
+    original = fake_gdk.Robot.set_joint_impedance
+
+    def slow(self, impedances, control_group):
+        result = original(self, impedances, control_group)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(fake_gdk.Robot, "set_joint_impedance", slow)
+    a = make(arm.G2LeftArm)
+    task = asyncio.create_task(a.set_manual_mode(True))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    assert not await a.get_manual_mode()
+
+
+async def test_arm_manual_mode_kp_setting(fake):
+    a = make(arm.G2RightArm, manual_mode_kp=[100] * 7)
+    await a.set_manual_mode(True)
+    assert fake.kp == ROBOT_KP + [100.0] * 7
+    await a.set_manual_mode(False)
+    for bad in ([100] * 6, [100] * 6 + [0], "soft"):
+        with pytest.raises(ValueError, match="manual_mode_kp"):
+            arm.G2RightArm.validate_config(cfg(manual_mode_kp=bad))
+
+
+@pytest.mark.parametrize("cls", [arm.G2Head, arm.G2Body])
+async def test_head_and_body_have_no_manual_mode(fake, cls):
+    m = make(cls)
+    assert not (await m.get_properties()).support_manual_mode
+    with pytest.raises(NotSupportedError):
+        await m.set_manual_mode(True)
+    await m.set_manual_mode(False)  # nothing to leave
+    assert not await m.get_manual_mode()
+    assert fake.cleared == []
+
+
+async def test_read_only_arm_has_no_manual_mode(fake):
+    a = make(arm.G2LeftArm, read_only=True)
+    assert not (await a.get_properties()).support_manual_mode
+    with pytest.raises(PermissionError):
+        await a.set_manual_mode(True)
+
+
+async def test_position_mode_returns_after_last_arm_leaves_manual(fake):
+    left, right = make(arm.G2LeftArm), make(arm.G2RightArm)
+    await left.set_manual_mode(True)
+    await left.set_manual_mode(True)  # already on: nothing more happens
+    await right.set_manual_mode(True)
+    assert fake.kp == LOW_KP * 2
+    await left.set_manual_mode(False)
+    assert fake.control_mode == 3
+    assert fake.kp == ROBOT_KP + LOW_KP
+    await right.set_manual_mode(False)
+    assert fake.control_mode == 1
+    assert fake.kp == ROBOT_KP * 2
+    assert fake.cleared == ["mode3", "mode1"]
+
+
 # --- grippers ---
 
 
@@ -491,10 +780,11 @@ async def test_gripper_percent_open_mapping(fake):
         await g.set_percent_open(p)
         assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(position))]
         assert not await g.is_moving()
-    await g.set_percent_open(1.5)  # out of range targets clamp
-    assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(0.2))]
-    await g.set_percent_open(-1.0)
-    assert fake.ee_moves[-1][1] == [pytest.approx(gripper.omnipicker_joint(0.8))]
+    sent = len(fake.ee_moves)
+    for bad in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError):
+            await g.set_percent_open(bad)
+    assert len(fake.ee_moves) == sent
     fake.gripper_position = gripper.omnipicker_joint(0.5)
     assert await g.get_percent_open() == pytest.approx(0.5)
     fake.gripper_position = gripper.OMNIPICKER_OPEN_RAD  # past open_position
@@ -516,12 +806,36 @@ async def test_gripper_new_target_replaces_move(fake, monkeypatch):
     assert await g.is_moving()
     second = asyncio.create_task(g.set_percent_open(0.0))
     assert await asyncio.wait_for(first, 1.0) is None
+    await asyncio.sleep(0.1)  # the second target goes out once the first move lets go
     assert await g.is_moving() and not second.done()
     assert fake.ee_moves[-1][1] == [gripper.OMNIPICKER_CLOSED_RAD]
     await g.stop()
     await asyncio.wait_for(second, 1.0)
     assert not await g.is_moving()
     assert fake.ee_moves[-1][1] == [gripper.OMNIPICKER_CLOSED_RAD]
+
+
+async def test_gripper_hands_move_one_at_a_time(fake, monkeypatch):
+    # The real controller drops an end-effector command that arrives while the other hand is still moving.
+    moving_until = {}
+    send = fake_gdk.Robot.move_end_effector_joint
+
+    def move(robot, positions, velocities, group):
+        if any(time.monotonic() < t for g, t in moving_until.items() if g != group):
+            return 0
+        moving_until[group] = time.monotonic() + 0.2
+        return send(robot, positions, velocities, group)
+
+    monkeypatch.setattr(fake_gdk.Robot, "move_end_effector_joint", move)
+    left, right = make(gripper.G2LeftGripper, settle_sec=0.3), make(gripper.G2RightGripper, settle_sec=0.3)
+    await asyncio.gather(left.grab(), right.grab())
+    assert sorted(g for g, _, _ in fake.ee_moves) == ["left_tool", "right_tool"]
+
+
+async def test_gripper_failed_command_raises(fake, monkeypatch):
+    monkeypatch.setattr(fake_gdk.Robot, "move_end_effector_joint", lambda *args: False)
+    with pytest.raises(RuntimeError):
+        await make(gripper.G2LeftGripper, settle_sec=0.3).grab()
 
 
 async def test_gripper_set_position_deprecated(fake, monkeypatch):
@@ -667,6 +981,54 @@ async def test_camera_retries_intrinsics_the_gdk_did_not_have_yet(fake, monkeypa
     monkeypatch.setattr(fake_gdk.Camera, "get_camera_intrinsic", real)
     _, mime = await c.get_point_cloud()
     assert mime == CameraMimeType.PCD
+
+
+def test_distorted_coords():
+    k = (100.0, 100.0, 50.0, 40.0)
+    # No distortion: every pixel samples itself, for both models.
+    for fisheye in (False, True):
+        mx, my = camera.distorted_coords(100, 80, k, [0.0] * 8, fisheye)
+        u, v = np.meshgrid(np.arange(100), np.arange(80))
+        if fisheye:  # an undistorted fisheye with zero k is still equidistant: r_d = atan(r)
+            r = np.hypot((u - 50) / 100, (v - 40) / 100)
+            expect = np.divide(np.arctan(r), r, out=np.ones_like(r), where=r > 0)
+            assert np.allclose(mx, 50 + (u - 50) * expect) and np.allclose(my, 40 + (v - 40) * expect)
+        else:
+            assert np.allclose(mx, u) and np.allclose(my, v)
+    # Rational model, one known pixel: x = 0.5, y = 0 with k1 = 0.1, k4 = 0.2.
+    mx, my = camera.distorted_coords(101, 80, k, [0.1, 0, 0, 0, 0, 0.2, 0, 0], False)
+    assert mx[40, 100] == pytest.approx(50 + 100 * 0.5 * (1 + 0.1 * 0.25) / (1 + 0.2 * 0.25))
+    # Kannala-Brandt reads k1..k4 from slots 0, 1, 4, 5: theta_d = theta (1 + k1 theta^2 + ... + k4 theta^8).
+    d = [0.1, -0.05, 9.0, 9.0, 0.01, -0.002, 9.0, 9.0]  # p1, p2, k5, k6 slots must be ignored
+    mx, _ = camera.distorted_coords(101, 80, k, d, True)
+    th = math.atan(0.5)
+    th_d = th * (1 + 0.1 * th**2 - 0.05 * th**4 + 0.01 * th**6 - 0.002 * th**8)
+    assert mx[40, 100] == pytest.approx(50 + 100 * th_d)
+
+
+async def test_camera_undistort(fake, monkeypatch):
+    # A fisheye frame with a bright square at the center: undistorting keeps the center pixel where it is,
+    # returns JPEG of the same size, and leaves pixels that map outside the raw image black.
+    raw = np.zeros((60, 80, 3), dtype=np.uint8)
+    raw[25:35, 35:45] = 255
+    fake.images[fake_gdk.CameraType.kHeadLeftFisheye] = fake_gdk.image(80, 60, raw.tobytes())
+    monkeypatch.setattr(
+        fake_gdk.Camera,
+        "get_camera_intrinsic",
+        lambda self, t: SimpleNamespace(intrinsic=[20.0, 20.0, 40.0, 30.0], distortion=[0.1, -0.05, 0, 0, 0.01, -0.002, 0, 0]),
+    )
+    c = make(camera.G2Camera, camera="head_left_fisheye", undistort=True)
+    images, _ = await c.get_images()
+    assert images[0].mime_type == CameraMimeType.JPEG
+    out = np.asarray(Image.open(io.BytesIO(images[0].data)).convert("RGB"))
+    assert out.shape == raw.shape
+    assert out[30, 40].min() > 200  # center stays
+    assert out[0, 0].max() < 30  # a corner of a 127-degree pinhole view lies outside a 20 px focal-length fisheye
+    # Depth streams are never resampled.
+    mm = [100, 200, 300, 400]
+    fake.images[fake_gdk.CameraType.kHeadDepth] = fake_gdk.image(2, 2, struct.pack("<4H", *mm), color_format="GRAY16", bit_depth=16)
+    images, _ = await make(camera.G2Camera, camera="head_depth", undistort=True).get_images()
+    assert ViamImage(images[0].data, CameraMimeType.VIAM_RAW_DEPTH).bytes_to_depth_array() == [mm[:2], mm[2:]]
 
 
 async def test_camera_rejects_unknown():
@@ -1054,6 +1416,28 @@ async def test_power_sensor(fake):
     assert await s.get_battery_percent() == (pytest.approx(73.0), True)
     props = await s.get_properties()
     assert props.is_battery_percent_supported and props.is_charging_supported
+
+
+async def test_ultrasonic_sensor(fake):
+    assert await make(ultrasonic.G2Ultrasonic, id=0).get_readings() == {"distance": pytest.approx(0.596), "fault": 0}
+    assert await make(ultrasonic.G2Ultrasonic, id=5).get_readings() == {"distance": None, "fault": 0}  # no echo
+    fake.uss_fault = 3
+    assert await make(ultrasonic.G2Ultrasonic, id=7).get_readings() == {"distance": None, "fault": 3}
+    with pytest.raises(ValueError, match="no ultrasonic radar with id 9"):
+        await make(ultrasonic.G2Ultrasonic, id=9).get_readings()
+    for bad in ({}, {"id": -1}, {"id": 1.5}, {"id": "2"}, {"id": True}):
+        with pytest.raises(ValueError, match="id must be"):
+            ultrasonic.G2Ultrasonic.validate_config(cfg(**bad))
+
+
+async def test_ultrasonic_camera_is_one_point_out_along_z(fake):
+    cam = make(ultrasonic.G2UltrasonicCamera, id=0)
+    data, mime = await cam.get_point_cloud()
+    assert mime == CameraMimeType.PCD
+    assert _pcd_xyz(data) == [(0.0, 0.0, 0.596)]
+    data, _ = await make(ultrasonic.G2UltrasonicCamera, id=5).get_point_cloud()
+    assert b"POINTS 0\n" in data and _pcd_xyz(data) == []
+    assert (await cam.get_properties()).supports_pcd
 
 
 async def test_power_sensor_serves_battery_rpcs():
