@@ -18,14 +18,15 @@ A Viam `camera` that serves one of the D2 Max's RoboSense Airy lidars (`/aima/ha
 
 ## Frame
 
-Points are in the lidar's own frame. AgiBot's developer kit gives no mounting position; the robot
-publishes it on `/tf`.
+Points are in the lidar's own frame: the front lidar looks forward along its +Z and is rolled 15° about
+it. [`d2_fragment_example.json`](d2_fragment_example.json) has its frame under a Viam base.
 
 ## Images
 
 `GetImages` returns two JPEG projections of the latest scan, so the lidar shows in the Viam app's camera
 card: `<lidar>-top` (bird's-eye view, color is height) and `<lidar>-panorama` (range image, color is
-distance). They are drawn in the lidar's own axes. Pass `filter_source_names` to get just one.
+distance). The front lidar's are turned to the robot's axes, so the top view has forward at the top;
+the rear lidar's are drawn in its own axes. Pass `filter_source_names` to get just one.
 
 ## DoCommand
 

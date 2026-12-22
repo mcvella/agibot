@@ -51,6 +51,18 @@ DOWNSCALES = (1, 2, 4)
 DOWNSCALE = 2
 
 
+def viam_distortion(model: str, d: Sequence[float]) -> Optional[DistortionParameters]:
+    """A camera info's distortion as Viam names it, or None when Viam has no such model.
+
+    viam-server fails the whole properties call on a model name it does not know. It knows
+    Brown-Conrady, which is ROS's ``plumb_bob`` (k1, k2, p1, p2, k3) with the radial terms first.
+    It has nothing for ``rational_polynomial``, the front camera's model.
+    """
+    if model == "plumb_bob" and len(d) >= 5:
+        return DistortionParameters(model="brown_conrady", parameters=[d[0], d[1], d[4], d[2], d[3]])
+    return None
+
+
 def nv12_to_rgb(data: bytes, width: int, height: int, step: int = 0, downscale: int = 1) -> np.ndarray:
     """An NV12 frame as an (h, w, 3) uint8 RGB array, ``downscale`` times smaller each way.
 
@@ -187,9 +199,9 @@ class D2Camera(Camera, EasyResource):
                     center_y_px=k[5] * sy,
                 )
             )
-            d = [float(v) for v in info.d]
-            if d:
-                props.distortion_parameters.CopyFrom(DistortionParameters(model=str(info.distortion_model), parameters=d))
+            distortion = viam_distortion(str(info.distortion_model), [float(v) for v in info.d])
+            if distortion is not None:
+                props.distortion_parameters.CopyFrom(distortion)
         except Exception as e:  # noqa: BLE001 - properties are best effort
             LOGGER.debug("camera properties: %s", e)
         return props

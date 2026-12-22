@@ -281,20 +281,25 @@ Two things matter when it walks:
 
 ```
 world
-└── base            the robot's body (base_link: x forward, y left, z up, midway between the hips)
+└── base            the robot's body, midway between the hips: +Y forward, +X right, +Z up
     ├── lidar           front lidar
     ├── camera-front    front color camera
     ├── tof-left        time-of-flight depth cameras, each looking out and about 30° down
     ├── tof-right
     ├── tof-back
-    ├── imu             the torso IMU reports in the body frame
+    ├── imu             the torso IMU and the odometry report in the robot's own axes (+X forward)
     └── odometry
 ```
+
+A Viam base has +Y forward. The robot's own `base_link` has +X forward and +Y to the left, so every frame
+under `base` is the robot's mount turned 90° about Z: a point at (x, y, z) in `base_link` is at
+(-y, x, z) under `base`. The IMU and the odometry report in `base_link`'s axes, and their frames carry
+the same turn.
 
 The sensor frames are one robot's factory calibration, which each D2 keeps in
 `/agibot/data/calibration_results/<serial number>/`. Robots differ by a few millimeters and fractions of
 a degree, so replace the values with your own robot's where that matters. Each calibration file holds a
-4x4 transform from the sensor to `base_link`. Do not take the mounts from `/tf_static`: the docking
+4x4 transform from the sensor to `base_link`, to be turned as above. Do not take the mounts from `/tf_static`: the docking
 program publishes those, and they put the camera and the lidar about 140 mm lower than the calibration.
 
 The base's box is an approximate outline of the standing robot, worked out from the leg lengths and

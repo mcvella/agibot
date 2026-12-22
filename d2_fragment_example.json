@@ -17,8 +17,8 @@
         "parent": "world",
         "geometry": {
           "type": "box",
-          "x": 900,
-          "y": 600,
+          "x": 600,
+          "y": 900,
           "z": 575,
           "translation": {
             "x": 0,
@@ -36,15 +36,15 @@
       "frame": {
         "parent": "base",
         "translation": {
-          "x": 361.4,
-          "y": 5.6,
+          "x": -5.6,
+          "y": 361.4,
           "z": 16.6
         },
         "orientation": {
           "type": "ov_degrees",
           "value": {
-            "x": 0.9999,
-            "y": -0.0033,
+            "x": 0.0033,
+            "y": 0.9999,
             "z": 0.0152,
             "th": 75.05
           }
@@ -61,15 +61,15 @@
       "frame": {
         "parent": "base",
         "translation": {
-          "x": 404.5,
-          "y": 5.5,
+          "x": -5.5,
+          "y": 404.5,
           "z": 75.0
         },
         "orientation": {
           "type": "ov_degrees",
           "value": {
-            "x": 1.0,
-            "y": -0.0007,
+            "x": 0.0007,
+            "y": 1.0,
             "z": -0.0016,
             "th": -89.47
           }
@@ -86,15 +86,15 @@
       "frame": {
         "parent": "base",
         "translation": {
-          "x": -2.3,
-          "y": 121.5,
+          "x": -121.5,
+          "y": -2.3,
           "z": 10.6
         },
         "orientation": {
           "type": "ov_degrees",
           "value": {
-            "x": 0.0144,
-            "y": 0.8571,
+            "x": -0.8571,
+            "y": 0.0144,
             "z": -0.515,
             "th": -89.73
           }
@@ -111,15 +111,15 @@
       "frame": {
         "parent": "base",
         "translation": {
-          "x": 1.2,
-          "y": -102.8,
+          "x": 102.8,
+          "y": 1.2,
           "z": 47.8
         },
         "orientation": {
           "type": "ov_degrees",
           "value": {
-            "x": 0.0113,
-            "y": -0.8638,
+            "x": 0.8638,
+            "y": 0.0113,
             "z": -0.5038,
             "th": -89.8
           }
@@ -136,15 +136,15 @@
       "frame": {
         "parent": "base",
         "translation": {
-          "x": -390.1,
-          "y": 6.1,
+          "x": -6.1,
+          "y": -390.1,
           "z": 12.5
         },
         "orientation": {
           "type": "ov_degrees",
           "value": {
-            "x": -0.8584,
-            "y": -0.0089,
+            "x": 0.0089,
+            "y": -0.8584,
             "z": -0.5128,
             "th": -90.01
           }
@@ -157,7 +157,16 @@
       "model": "viam:agibot:d2-movementsensor",
       "attributes": {},
       "frame": {
-        "parent": "base"
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        }
       }
     },
     {
@@ -166,7 +175,16 @@
       "model": "viam:agibot:d2-odometry",
       "attributes": {},
       "frame": {
-        "parent": "base"
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        }
       }
     },
     {

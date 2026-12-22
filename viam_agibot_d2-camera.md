@@ -26,15 +26,19 @@ A Viam `camera` for one of the D2 Max's cameras.
 
 ## Properties
 
-`get_properties` gives each camera's intrinsics and distortion, scaled to the image it serves. The
-front camera's info describes a 2560x1440 image while its images are 1920x1080: the same view made
-smaller, so the intrinsics are scaled by 0.75 and then by `downscale`. Depth images are served at
-their full 240x156, whatever `downscale` is.
+`get_properties` gives each camera's intrinsics, scaled to the image it serves. The front camera's
+info describes a 2560x1440 image while its images are 1920x1080: the same view made smaller, so the
+intrinsics are scaled by 0.75 and then by `downscale`. Depth images are served at their full 240x156,
+whatever `downscale` is.
+
+The time-of-flight cameras' distortion is given as Viam's `brown_conrady`. The front camera's is
+OpenCV's rational model, which Viam has no name for, so its properties carry no distortion: read the
+eight coefficients from the `info` command.
 
 ## Frame
 
-Images and points are in each camera's own frame. AgiBot's developer kit gives no mounting positions;
-the robot publishes them on `/tf`.
+Images and points are in each camera's own frame: +Z into the scene, +X to the right of the image.
+[`d2_fragment_example.json`](d2_fragment_example.json) has each camera's frame under a Viam base.
 
 ## DoCommand
 

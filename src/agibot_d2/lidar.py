@@ -1,8 +1,10 @@
 """Lidar model for the D2 Max's RoboSense Airy lidars. Serves their ``sensor_msgs/PointCloud2`` topics as PCD."""
 
 import asyncio
+import math
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
 
+import numpy as np
 from typing_extensions import Self
 from viam.components.camera import Camera
 from viam.media.video import CameraMimeType, NamedImage
@@ -22,6 +24,11 @@ LIDARS = {
     "rear": "/orin/hal/lidar/rear/point_cloud",
 }
 TYPE = "sensor_msgs/msg/PointCloud2"
+# The front lidar looks forward along its own +Z and is rolled 15 degrees about it. This takes its
+# points to the body's axes (+X forward, +Y left, +Z up), which the images are drawn in. Point
+# clouds stay in the lidar's frame. The rear lidar's mount is not known, so its images are not turned.
+_ROLL = math.radians(15.0)
+TO_BODY = {"front": np.array([[0.0, 0.0, 1.0], [math.cos(_ROLL), math.sin(_ROLL), 0.0], [-math.sin(_ROLL), math.cos(_ROLL), 0.0]])}
 
 
 def topic(lidar: str) -> str:
@@ -75,7 +82,9 @@ class D2Lidar(Camera, EasyResource):
         **kwargs,
     ) -> Tuple[List[NamedImage], ResponseMetadata]:
         cloud = await self._latest()
-        images = await lidar_images(cloud, self.lidar, filter_source_names, self.image_size_px, self.image_range_m)
+        images = await lidar_images(
+            cloud, self.lidar, filter_source_names, self.image_size_px, self.image_range_m, turn=TO_BODY.get(self.lidar)
+        )
         return images, ResponseMetadata()
 
     async def get_properties(self, *, timeout: Optional[float] = None, **kwargs) -> Camera.Properties:

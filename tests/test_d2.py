@@ -17,6 +17,10 @@ from viam.utils import dict_to_struct
 from agibot_d2 import aimdk, base, camera, d2, lidar, movement_sensor, odometry, power_sensor
 from agibot_g2.kinematics import matrix_to_quat, quat_to_ov
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The robot's base_link has +X forward and +Y left; a Viam base has +Y forward and +X right.
+TO_VIAM_BASE = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
 
 def make(cls, **attrs):
     c = ComponentConfig(name="x", attributes=dict_to_struct(attrs))
@@ -306,6 +310,13 @@ async def test_lidar(d2ros):
     assert (await front.do_command({"command": "info"}))["frame_id"] == "rslidar_front"
     images, _ = await front.get_images()
     assert [i.name for i in images] == ["front-top", "front-panorama"]
+    # The images are drawn in the robot's axes (+X forward), which the calibrated mount in the
+    # fragment agrees with once turned to the Viam base's (+Y forward).
+    with open(os.path.join(ROOT, "d2_fragment_example.json")) as f:
+        mount = next(c for c in json.load(f)["components"] if c["name"] == "lidar")["frame"]["orientation"]["value"]
+    ov = quat_to_ov(matrix_to_quat((TO_VIAM_BASE @ lidar.TO_BODY["front"]).tolist()))
+    assert ov[:3] == pytest.approx((mount["x"], mount["y"], mount["z"]), abs=0.02) and ov[3] == pytest.approx(mount["th"], abs=0.5)
+    assert "rear" not in lidar.TO_BODY
     # the flagship's second lidar
     d2ros.messages[lidar.topic("rear")] = _cloud([(1.0, 0.0, 0.0, 1.0), (2.0, 0.0, 0.0, 1.0)])
     pcd, _ = await make(lidar.D2Lidar, lidar="rear").get_point_cloud()
@@ -361,6 +372,8 @@ async def test_front_camera(d2ros, downscale, size):
     assert props.intrinsic_parameters.focal_x_px == pytest.approx(50.0 / downscale)
     assert props.intrinsic_parameters.center_y_px == pytest.approx(4.0 / downscale)
     assert not props.supports_pcd
+    # viam-server fails the call on a distortion model it does not know, and this is one
+    assert not props.HasField("distortion_parameters")
     with pytest.raises(NotImplementedError, match="no point cloud"):
         await cam.get_point_cloud()
 
@@ -383,9 +396,13 @@ async def test_tof_camera(d2ros):
     assert not props.HasField("intrinsic_parameters")
     # depth images are not made smaller, whatever downscale says
     d2ros.messages[source.info] = Bag(
-        width=2, height=2, k=[116.0, 0.0, 1.2, 0.0, 117.0, 0.8, 0.0, 0.0, 1.0], d=[], distortion_model="plumb_bob"
+        width=2, height=2, k=[116.0, 0.0, 1.2, 0.0, 117.0, 0.8, 0.0, 0.0, 1.0], d=[0.1, 0.2, 0.3, 0.4, 0.5], distortion_model="plumb_bob"
     )
-    intrinsics = (await cam.get_properties()).intrinsic_parameters
+    props = await cam.get_properties()
+    # ROS's plumb_bob is Viam's brown_conrady, with the radial terms first
+    assert props.distortion_parameters.model == "brown_conrady"
+    assert list(props.distortion_parameters.parameters) == pytest.approx([0.1, 0.2, 0.5, 0.3, 0.4])
+    intrinsics = props.intrinsic_parameters
     assert (intrinsics.width_px, intrinsics.height_px) == (2, 2)
     assert (intrinsics.focal_x_px, intrinsics.focal_y_px) == (116.0, 117.0)
     assert (intrinsics.center_x_px, intrinsics.center_y_px) == pytest.approx((1.2, 0.8))
@@ -447,8 +464,7 @@ async def test_power_sensor_falls_back_to_the_first_pack_in_place(d2ros):
 
 
 def test_fragment_example():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "d2_fragment_example.json")) as f:
+    with open(os.path.join(ROOT, "d2_fragment_example.json")) as f:
         comps = {c["name"]: c for c in json.load(f)["components"]}
     models = {
         m.MODEL: m
@@ -477,12 +493,24 @@ def test_fragment_example():
         v = frame["orientation"]["value"]
         return (v["x"], v["y"], v["z"]), v["th"]
 
+    # A Viam base has +Y forward and +X to the right.
     forward, th = looks("camera-front")
-    assert forward == pytest.approx((1, 0, 0), abs=0.01) and th == pytest.approx(-90, abs=1)
-    assert quat_to_ov(matrix_to_quat([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])) == pytest.approx((1, 0, 0, -90), abs=1e-6)
-    assert looks("lidar")[0] == pytest.approx((1, 0, 0), abs=0.02)
+    assert forward == pytest.approx((0, 1, 0), abs=0.01) and th == pytest.approx(-90, abs=1)
+    # a camera in the robot's axes looking along +X, turned to the base's
+    optical = TO_VIAM_BASE @ np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+    assert quat_to_ov(matrix_to_quat(optical.tolist())) == pytest.approx((0, 1, 0, -90), abs=1e-6)
+    assert looks("lidar")[0] == pytest.approx((0, 1, 0), abs=0.02)
+    # the IMU and the odometry report in the robot's axes: +X forward, which is the base's +Y
+    for name in ("imu", "odometry"):
+        assert comps[name]["frame"] == {
+            "parent": "base",
+            "orientation": {"type": "ov_degrees", "value": {"x": 0, "y": 0, "z": 1, "th": 90}},
+        }
+    assert quat_to_ov(matrix_to_quat(TO_VIAM_BASE.tolist())) == pytest.approx((0, 0, 1, 90), abs=1e-6)
+    box = comps["base"]["frame"]["geometry"]
+    assert box["y"] > box["x"]  # longer than it is wide
     down = -math.sin(math.radians(30))
-    for name, (x, y) in {"tof-left": (0, 1), "tof-right": (0, -1), "tof-back": (-1, 0)}.items():
+    for name, (x, y) in {"tof-left": (-1, 0), "tof-right": (1, 0), "tof-back": (0, -1)}.items():
         direction, th = looks(name)
         level = math.cos(math.radians(30))
         assert direction == pytest.approx((x * level, y * level, down), abs=0.03), name
@@ -490,4 +518,4 @@ def test_fragment_example():
         # each is on the side of the body it looks out from
         t = comps[name]["frame"]["translation"]
         assert t["x"] * x + t["y"] * y > 100, name
-    assert comps["camera-front"]["frame"]["translation"]["x"] > comps["lidar"]["frame"]["translation"]["x"] > 300
+    assert comps["camera-front"]["frame"]["translation"]["y"] > comps["lidar"]["frame"]["translation"]["y"] > 300
