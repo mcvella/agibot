@@ -1,0 +1,91 @@
+"""Lidar model for the D2 Max's RoboSense Airy lidars. Serves ``/aima/hal/lidar/<lidar>/point_cloud`` as PCD."""
+
+import asyncio
+from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from typing_extensions import Self
+from viam.components.camera import Camera
+from viam.media.video import CameraMimeType, NamedImage
+from viam.proto.app.robot import ComponentConfig
+from viam.proto.common import ResourceName, ResponseMetadata
+from viam.resource.base import ResourceBase
+from viam.resource.easy_resource import EasyResource
+from viam.utils import ValueTypes, struct_to_dict
+
+from agibot_g2.lidar import lidar_images, to_pcd
+from agibot_x2 import ros
+
+# The D2 Max Standard has the front lidar. The flagship has a rear one too; its topic is named by
+# the front one's pattern and has not been seen on a robot.
+LIDARS = ("front", "rear")
+TYPE = "sensor_msgs/msg/PointCloud2"
+
+
+def topic(lidar: str) -> str:
+    return f"/aima/hal/lidar/{lidar}/point_cloud"
+
+
+class D2Lidar(Camera, EasyResource):
+    MODEL: ClassVar[Any] = "viam:agibot:d2-lidar"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.lidar = "front"
+        self.timeout_s = 2.0
+        self.image_size_px = 640
+        self.image_range_m = 10.0
+
+    @classmethod
+    def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
+        c = cls(config.name)
+        c.reconfigure(config, dependencies)
+        return c
+
+    @classmethod
+    def validate_config(cls, config: ComponentConfig):
+        lidar = struct_to_dict(config.attributes).get("lidar", "front")
+        if lidar not in LIDARS:
+            raise ValueError(f"lidar must be one of {list(LIDARS)}, got {lidar!r}")
+        return [], []
+
+    def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]):
+        attrs = struct_to_dict(config.attributes)
+        self.lidar = str(attrs.get("lidar", "front"))
+        self.timeout_s = float(attrs.get("timeout_ms", 2000)) / 1000.0
+        self.image_size_px = int(attrs.get("image_size_px", 640))
+        self.image_range_m = float(attrs.get("image_range_m", 10.0))
+
+    async def _latest(self) -> Any:
+        return await ros.latest(topic(self.lidar), TYPE, self.timeout_s, max_age=1.0)
+
+    async def get_point_cloud(
+        self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
+    ) -> Tuple[bytes, str]:
+        return await asyncio.to_thread(to_pcd, await self._latest()), CameraMimeType.PCD
+
+    async def get_images(
+        self,
+        *,
+        filter_source_names: Optional[Sequence[str]] = None,
+        extra: Optional[Dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> Tuple[List[NamedImage], ResponseMetadata]:
+        cloud = await self._latest()
+        images = await lidar_images(cloud, self.lidar, filter_source_names, self.image_size_px, self.image_range_m)
+        return images, ResponseMetadata()
+
+    async def get_properties(self, *, timeout: Optional[float] = None, **kwargs) -> Camera.Properties:
+        return Camera.Properties(supports_pcd=True, mime_types=[CameraMimeType.JPEG])
+
+    async def do_command(self, command: Mapping[str, ValueTypes], *, timeout: Optional[float] = None, **kwargs) -> Mapping[str, ValueTypes]:
+        if command.get("command") == "info":
+            cloud = await self._latest()
+            return {
+                "frame_id": str(cloud.header.frame_id),
+                "width": int(cloud.width),
+                "height": int(cloud.height),
+                "point_step": int(cloud.point_step),
+                "fields": [str(f.name) for f in cloud.fields],
+            }
+        raise NotImplementedError(f"command {command.get('command')!r} not implemented; supported commands: info")

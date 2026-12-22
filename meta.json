@@ -3,7 +3,7 @@
   "module_id": "viam:agibot",
   "visibility": "public",
   "url": "https://github.com/viam-modules/agibot",
-  "description": "Viam module for AgiBot humanoids: the G2 (Genie 02) through the AgiBot GDK and the X2 through the AimDK (ROS 2)",
+  "description": "Viam module for AgiBot robots: the G2 (Genie 02) through the AgiBot GDK, and the X2 and the D2 Max through the AimDK (ROS 2)",
   "markdown_link": "README.md",
   "models": [
     {
@@ -191,6 +191,48 @@
       "model": "viam:agibot:x2-voice-assistant",
       "markdown_link": "viam_agibot_x2-voice-assistant.md",
       "short_description": "Turns AgiBot's X2 voice assistant off (the default) or on"
+    },
+    {
+      "api": "rdk:component:generic",
+      "model": "viam:agibot:d2",
+      "markdown_link": "viam_agibot_d2.md",
+      "short_description": "D2 Max status, motion modes, docking, lights and joint states"
+    },
+    {
+      "api": "rdk:component:base",
+      "model": "viam:agibot:d2-base",
+      "markdown_link": "viam_agibot_d2-base.md",
+      "short_description": "Walks the D2 Max through locomotion velocity commands"
+    },
+    {
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-camera",
+      "markdown_link": "viam_agibot_d2-camera.md",
+      "short_description": "D2 Max front color camera or a time-of-flight depth camera"
+    },
+    {
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-lidar",
+      "markdown_link": "viam_agibot_d2-lidar.md",
+      "short_description": "Point clouds from a D2 Max lidar"
+    },
+    {
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:d2-movementsensor",
+      "markdown_link": "viam_agibot_d2-movementsensor.md",
+      "short_description": "D2 Max torso IMU orientation, angular velocity and acceleration"
+    },
+    {
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:d2-odometry",
+      "markdown_link": "viam_agibot_d2-odometry.md",
+      "short_description": "D2 Max odometry: linear and angular velocity of the body from the leg joints"
+    },
+    {
+      "api": "rdk:component:power_sensor",
+      "model": "viam:agibot:d2-power",
+      "markdown_link": "viam_agibot_d2-power.md",
+      "short_description": "D2 Max battery voltage, current, charge level and charging status"
     }
   ],
   "entrypoint": "run.sh",

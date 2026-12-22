@@ -1,11 +1,13 @@
 # Module agibot
 
-Viam module for AgiBot humanoids:
+Viam module for AgiBot robots:
 
 - the [AgiBot G2](https://www.agibot.com/) (Genie 02) wheeled humanoid, built on the AgiBot GDK
   ([docs](https://roboincdev.github.io/d1-max-sdk-documentation/gdk/index.html)); see [AgiBot G2](#agibot-g2)
 - the [AgiBot X2](https://x2-aimdk.agibot.com/en/latest/about_agibot_X2/part_name.html) walking humanoid,
   built on the X2 AimDK's ROS 2 interfaces; see [AgiBot X2](#agibot-x2)
+- the AgiBot D2 Max quadruped, built on the D2 AimDK's ROS 2 interfaces; see [AgiBot D2 Max](#agibot-d2-max).
+  Its models have not been run on a robot yet
 
 The module is written in Python because the GDK only has Python and C++ bindings (plus ROS 2), and the
 AimDK is ROS 2.
@@ -221,6 +223,85 @@ chain per model by `tools/extract_chain.py` (`make x2-kinematics`). See
 nameplate on the back of the robot's neck: `ultra` for "X2 Ultra", `ultra_n` for "X2 Ultra -N" (the
 default) and `edu` for "X2 EDU".
 
+# AgiBot D2 Max
+
+The D2 Max models are written from AgiBot's AimDK for the D2 Max (v0.1.0) and from the topics and services
+a D2 Max Standard publishes (firmware `test-kt2601-soc0-v0.8-rc10`). **They have not been run on a robot
+yet**: the tests use a simulated one. Walking in particular is untried.
+
+## Models
+
+- [`viam:agibot:d2`](viam_agibot_d2.md) - Generic component: status, motion modes, docking, lights, joint states
+- [`viam:agibot:d2-base`](viam_agibot_d2-base.md) - Walking through locomotion velocity commands
+- [`viam:agibot:d2-camera`](viam_agibot_d2-camera.md) - Front color camera, or the left, right or rear time-of-flight depth camera
+- [`viam:agibot:d2-lidar`](viam_agibot_d2-lidar.md) - Front lidar point clouds (and the flagship's rear lidar)
+- [`viam:agibot:d2-movementsensor`](viam_agibot_d2-movementsensor.md) - Torso IMU
+- [`viam:agibot:d2-odometry`](viam_agibot_d2-odometry.md) - Linear and angular velocity from the legs
+- [`viam:agibot:d2-power`](viam_agibot_d2-power.md) - Battery level, voltage, current and charging status
+
+The D2 Max comes as a Standard, with one lidar and one computer, and a flagship, with a second lidar and
+a second computer for user programs. The models are the same for both; the flagship's rear lidar is
+`"lidar": "rear"` on a second `d2-lidar`.
+
+## Where it runs
+
+The D2's AimDK is ROS 2 Humble (Ubuntu 22.04). On the Standard, viam-server runs on the robot's own
+computer (an RK3588, `10.0.1.40`), which is also the one that balances the robot, so keep what it is asked
+to do small: the front camera is served at half size by default for that reason.
+
+- The robot's `housekeeper` process holds port 8080, which is viam-server's default. Give viam-server
+  another: `"network": {"bind_address": "0.0.0.0:8090"}` in the machine's config.
+- `run.sh` sources `/opt/ros/humble/setup.bash` and, when it finds no AimDK workspace, the `aimdk_msgs`
+  the firmware ships in `/agibot/software/interface`. With those it also adds the firmware's runtime
+  libraries (`/agibot/software/aimrte/lib`) and uses the robot's DDS profile
+  (`/agibot/software/entry/cfg/ros_dds_configuration.xml`) unless `FASTRTPS_DEFAULT_PROFILES_FILE` is
+  already set. The `d2` component's `ros_graph` command shows what the module found.
+- The firmware's `aimdk_msgs` has many more messages and services than AgiBot's developer kit documents.
+  The lights, joints, odometry and cameras here use some of them.
+
+The module shares its ROS layer with the X2 models, so the ROS node is still named `viam_agibot_x2`; set
+`AIMDK_NODE_NAME` in the module's `env` to rename it.
+
+## Motion modes and safety
+
+The D2 takes walking commands only in a gait (`flat_locomotion`, `crawl_locomotion`, `stair_locomotion`,
+`charging_locomotion`). The base fails with a clear message in any other mode unless it has
+`auto_mode: true`; switch modes yourself with the `d2` component's `set_mode` command. The robot starts
+in `zero_torque`.
+
+Three things about the D2 are not known yet, and all three matter when it walks:
+
+- **Whether it stops by itself.** AgiBot does not promise that the robot stops when velocity commands
+  stop arriving. The base sends zero velocities when it stops and when it is shut down, but a killed
+  module sends nothing.
+- **Who has control.** AgiBot documents no priority between its remote and a program like this one.
+- **Directions and speeds.** The sign of each direction and the slowest speed the robot acts on come
+  from AgiBot's documents and example program, not from a robot.
+
+Walk it for the first time at low speed, one direction at a time, with room around it and someone at
+the emergency stop.
+
+## Example configuration
+
+```json
+{
+  "network": {"bind_address": "0.0.0.0:8090"},
+  "components": [
+    {"name": "d2", "api": "rdk:component:generic", "model": "viam:agibot:d2", "attributes": {}},
+    {"name": "base", "api": "rdk:component:base", "model": "viam:agibot:d2-base", "attributes": {}},
+    {"name": "imu", "api": "rdk:component:movement_sensor", "model": "viam:agibot:d2-movementsensor", "attributes": {}},
+    {"name": "odometry", "api": "rdk:component:movement_sensor", "model": "viam:agibot:d2-odometry", "attributes": {}},
+    {"name": "lidar", "api": "rdk:component:camera", "model": "viam:agibot:d2-lidar", "attributes": {}},
+    {"name": "camera-front", "api": "rdk:component:camera", "model": "viam:agibot:d2-camera", "attributes": {"camera": "front"}},
+    {"name": "tof-left", "api": "rdk:component:camera", "model": "viam:agibot:d2-camera", "attributes": {"camera": "tof_left"}},
+    {"name": "power", "api": "rdk:component:power_sensor", "model": "viam:agibot:d2-power", "attributes": {}}
+  ]
+}
+```
+
+There are no frames in it: AgiBot's developer kit has no URDF and no mounting positions for the sensors.
+The robot publishes its transforms on `/tf`, which is where they can be read from.
+
 # Development
 
 ```
@@ -230,6 +311,7 @@ PATH=.venv/bin:$PATH make test lint
 
 The tests run every G2 model against `tests/fake_gdk.py`, an in-memory stand-in shaped like the
 documented `agibot_gdk` Python API, and every X2 model against `tests/fake_ros.py`, a fake ROS backend
-with a tiny simulated X2.
+with a tiny simulated X2. The D2 models run against the same backend with a simulated D2 Max
+(`tests/fake_d2.py`).
 
 `make module` builds `dist/archive.tar.gz` for the registry.

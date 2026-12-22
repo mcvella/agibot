@@ -3,6 +3,13 @@ import asyncio
 from viam.module.module import Module
 
 # Importing the models registers them.
+from agibot_d2.base import D2Base  # noqa: F401
+from agibot_d2.camera import D2Camera  # noqa: F401
+from agibot_d2.d2 import D2  # noqa: F401
+from agibot_d2.lidar import D2Lidar  # noqa: F401
+from agibot_d2.movement_sensor import D2MovementSensor  # noqa: F401
+from agibot_d2.odometry import D2Odometry  # noqa: F401
+from agibot_d2.power_sensor import D2PowerSensor  # noqa: F401
 from agibot_g2.arm import G2Body, G2Head, G2LeftArm, G2RightArm  # noqa: F401
 from agibot_g2.base import G2Base  # noqa: F401
 from agibot_g2.camera import G2Camera  # noqa: F401

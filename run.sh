@@ -28,7 +28,7 @@ for candidate in \
     fi
 done
 
-# The X2 models need ROS 2 and the built AimDK workspace (aimdk_msgs) on PYTHONPATH.
+# The X2 and D2 models need ROS 2 and the built AimDK workspace (aimdk_msgs) on PYTHONPATH.
 # Each is sourced only if it exists, so G2 machines without ROS are unaffected.
 ROS_SETUP="${AIMDK_ROS_SETUP:-/opt/ros/${ROS_DISTRO:-humble}/setup.bash}"
 if [ -f "$ROS_SETUP" ]; then
@@ -75,17 +75,35 @@ for candidate in ${AIMDK_SETUP_CANDIDATES[@]+"${AIMDK_SETUP_CANDIDATES[@]}"}; do
         break
     fi
 done
-# X2 firmware ships aimdk_msgs prebuilt in its common prefix, with no setup script.
-AIMDK_FIRMWARE_PREFIX="${AIMDK_FIRMWARE_PREFIX:-/agibot/software/common}"
-if [ -z "$AIMDK_SETUP_FOUND" ] && [ -d "$AIMDK_FIRMWARE_PREFIX/share/aimdk_msgs" ]; then
-    echo "loading aimdk_msgs from the robot firmware in $AIMDK_FIRMWARE_PREFIX" >&2
-    export AMENT_PREFIX_PATH="$AIMDK_FIRMWARE_PREFIX${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
-    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$AIMDK_FIRMWARE_PREFIX/lib"
-    export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$AIMDK_FIRMWARE_PREFIX/local/lib/python3.10/dist-packages"
-    AIMDK_SETUP_FOUND="$AIMDK_FIRMWARE_PREFIX"
+# Robot firmware ships aimdk_msgs prebuilt, with no setup script: the X2 in its common prefix,
+# the D2 Max in its interface prefix.
+D2_FIRMWARE_PREFIX=/agibot/software/interface
+if [ -z "$AIMDK_SETUP_FOUND" ]; then
+    for prefix in ${AIMDK_FIRMWARE_PREFIX:+"$AIMDK_FIRMWARE_PREFIX"} /agibot/software/common "$D2_FIRMWARE_PREFIX"; do
+        if [ -d "$prefix/share/aimdk_msgs" ]; then
+            echo "loading aimdk_msgs from the robot firmware in $prefix" >&2
+            export AMENT_PREFIX_PATH="$prefix${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
+            export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$prefix/lib"
+            export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$prefix/local/lib/python3.10/dist-packages"
+            AIMDK_SETUP_FOUND="$prefix"
+            break
+        fi
+    done
+fi
+# On the D2 Max the messages also need the firmware's runtime libraries, and a ROS node only works
+# with the robot's own DDS profile: without it, service calls fail with an invalid context.
+if [ "$AIMDK_SETUP_FOUND" = "$D2_FIRMWARE_PREFIX" ]; then
+    if [ -d /agibot/software/aimrte/lib ]; then
+        export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/agibot/software/aimrte/lib"
+    fi
+    D2_DDS_PROFILE=/agibot/software/entry/cfg/ros_dds_configuration.xml
+    if [ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ] && [ -f "$D2_DDS_PROFILE" ]; then
+        echo "using the robot's DDS profile $D2_DDS_PROFILE" >&2
+        export FASTRTPS_DEFAULT_PROFILES_FILE="$D2_DDS_PROFILE"
+    fi
 fi
 if [ -z "$AIMDK_SETUP_FOUND" ]; then
-    echo "no AimDK workspace found (set AIMDK_SETUP or AIMDK_WS on the module); X2 models cannot import aimdk_msgs" >&2
+    echo "no AimDK workspace found (set AIMDK_SETUP or AIMDK_WS on the module); X2 and D2 models cannot import aimdk_msgs" >&2
 fi
 
 VENV="${VIAM_MODULE_DATA:-$MODULE_DIR}/venv"
