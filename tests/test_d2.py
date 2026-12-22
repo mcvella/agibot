@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import math
+import os
 import struct
 
 import numpy as np
@@ -14,6 +15,7 @@ from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
 from agibot_d2 import aimdk, base, camera, d2, lidar, movement_sensor, odometry, power_sensor
+from agibot_g2.kinematics import matrix_to_quat, quat_to_ov
 
 
 def make(cls, **attrs):
@@ -378,6 +380,15 @@ async def test_tof_camera(d2ros):
     assert mime == CameraMimeType.PCD and b"POINTS 1" in pcd
     props = await cam.get_properties()
     assert props.supports_pcd and props.mime_types == [CameraMimeType.VIAM_RAW_DEPTH]
+    assert not props.HasField("intrinsic_parameters")
+    # depth images are not made smaller, whatever downscale says
+    d2ros.messages[source.info] = Bag(
+        width=2, height=2, k=[116.0, 0.0, 1.2, 0.0, 117.0, 0.8, 0.0, 0.0, 1.0], d=[], distortion_model="plumb_bob"
+    )
+    intrinsics = (await cam.get_properties()).intrinsic_parameters
+    assert (intrinsics.width_px, intrinsics.height_px) == (2, 2)
+    assert (intrinsics.focal_x_px, intrinsics.focal_y_px) == (116.0, 117.0)
+    assert (intrinsics.center_x_px, intrinsics.center_y_px) == pytest.approx((1.2, 0.8))
     assert await cam.get_images(filter_source_names=["front"]) == ([], meta_empty())
     with pytest.raises(ValueError, match="camera must be one of"):
         make(camera.D2Camera, camera="tof_front")
@@ -433,3 +444,50 @@ async def test_power_sensor_falls_back_to_the_first_pack_in_place(d2ros):
     d2ros.refresh()
     with pytest.raises(RuntimeError, match="no battery"):
         await s.get_voltage()
+
+
+def test_fragment_example():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "d2_fragment_example.json")) as f:
+        comps = {c["name"]: c for c in json.load(f)["components"]}
+    models = {
+        m.MODEL: m
+        for m in (
+            d2.D2,
+            base.D2Base,
+            camera.D2Camera,
+            lidar.D2Lidar,
+            movement_sensor.D2MovementSensor,
+            odometry.D2Odometry,
+            power_sensor.D2PowerSensor,
+        )
+    }
+    assert {c["model"] for c in comps.values()} == {str(m) for m in models}
+    for c in comps.values():
+        cls = next(m for name, m in models.items() if str(name) == c["model"])
+        cls.validate_config(ComponentConfig(name=c["name"], attributes=dict_to_struct(c["attributes"])))
+    assert {c["attributes"]["camera"] for c in comps.values() if c["model"].endswith("d2-camera")} == set(camera.CAMERAS)
+    assert comps["base"]["frame"]["parent"] == "world"
+
+    # An orientation vector is where the sensor looks. A camera looks along its z axis, with x to
+    # the right of the image: th is -90 when the image is the right way up.
+    def looks(name):
+        frame = comps[name]["frame"]
+        assert frame["parent"] == "base"
+        v = frame["orientation"]["value"]
+        return (v["x"], v["y"], v["z"]), v["th"]
+
+    forward, th = looks("camera-front")
+    assert forward == pytest.approx((1, 0, 0), abs=0.01) and th == pytest.approx(-90, abs=1)
+    assert quat_to_ov(matrix_to_quat([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])) == pytest.approx((1, 0, 0, -90), abs=1e-6)
+    assert looks("lidar")[0] == pytest.approx((1, 0, 0), abs=0.02)
+    down = -math.sin(math.radians(30))
+    for name, (x, y) in {"tof-left": (0, 1), "tof-right": (0, -1), "tof-back": (-1, 0)}.items():
+        direction, th = looks(name)
+        level = math.cos(math.radians(30))
+        assert direction == pytest.approx((x * level, y * level, down), abs=0.03), name
+        assert th == pytest.approx(-90, abs=1), name
+        # each is on the side of the body it looks out from
+        t = comps[name]["frame"]["translation"]
+        assert t["x"] * x + t["y"] * y > 100, name
+    assert comps["camera-front"]["frame"]["translation"]["x"] > comps["lidar"]["frame"]["translation"]["x"] > 300

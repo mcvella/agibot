@@ -1,0 +1,179 @@
+{
+  "components": [
+    {
+      "name": "d2",
+      "api": "rdk:component:generic",
+      "model": "viam:agibot:d2",
+      "attributes": {}
+    },
+    {
+      "name": "base",
+      "api": "rdk:component:base",
+      "model": "viam:agibot:d2-base",
+      "attributes": {
+        "width_m": 0.54
+      },
+      "frame": {
+        "parent": "world",
+        "geometry": {
+          "type": "box",
+          "x": 900,
+          "y": 600,
+          "z": 575,
+          "translation": {
+            "x": 0,
+            "y": 0,
+            "z": -162
+          }
+        }
+      }
+    },
+    {
+      "name": "lidar",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-lidar",
+      "attributes": {},
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 361.4,
+          "y": 5.6,
+          "z": 16.6
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.9999,
+            "y": -0.0033,
+            "z": 0.0152,
+            "th": 75.05
+          }
+        }
+      }
+    },
+    {
+      "name": "camera-front",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-camera",
+      "attributes": {
+        "camera": "front"
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 404.5,
+          "y": 5.5,
+          "z": 75.0
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 1.0,
+            "y": -0.0007,
+            "z": -0.0016,
+            "th": -89.47
+          }
+        }
+      }
+    },
+    {
+      "name": "tof-left",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-camera",
+      "attributes": {
+        "camera": "tof_left"
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -2.3,
+          "y": 121.5,
+          "z": 10.6
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.0144,
+            "y": 0.8571,
+            "z": -0.515,
+            "th": -89.73
+          }
+        }
+      }
+    },
+    {
+      "name": "tof-right",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-camera",
+      "attributes": {
+        "camera": "tof_right"
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": 1.2,
+          "y": -102.8,
+          "z": 47.8
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0.0113,
+            "y": -0.8638,
+            "z": -0.5038,
+            "th": -89.8
+          }
+        }
+      }
+    },
+    {
+      "name": "tof-back",
+      "api": "rdk:component:camera",
+      "model": "viam:agibot:d2-camera",
+      "attributes": {
+        "camera": "tof_back"
+      },
+      "frame": {
+        "parent": "base",
+        "translation": {
+          "x": -390.1,
+          "y": 6.1,
+          "z": 12.5
+        },
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": -0.8584,
+            "y": -0.0089,
+            "z": -0.5128,
+            "th": -90.01
+          }
+        }
+      }
+    },
+    {
+      "name": "imu",
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:d2-movementsensor",
+      "attributes": {},
+      "frame": {
+        "parent": "base"
+      }
+    },
+    {
+      "name": "odometry",
+      "api": "rdk:component:movement_sensor",
+      "model": "viam:agibot:d2-odometry",
+      "attributes": {},
+      "frame": {
+        "parent": "base"
+      }
+    },
+    {
+      "name": "power",
+      "api": "rdk:component:power_sensor",
+      "model": "viam:agibot:d2-power",
+      "attributes": {}
+    }
+  ]
+}

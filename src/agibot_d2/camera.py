@@ -38,9 +38,9 @@ CAMERAS: Dict[str, Source] = {
     # 1920x1080 NV12
     "front": Source("/aima/hal/camera/front/image_raw", "/aima/hal/camera/front/camera_info", None),
     # 240x156 float32 meters, and the same scene as points with a confidence
-    "tof_left": Source("/aima/hal/tof/left/depth_image", None, "/aima/hal/tof/left/point_cloud", True),
-    "tof_right": Source("/aima/hal/tof/right/depth_image", None, "/aima/hal/tof/right/point_cloud", True),
-    "tof_back": Source("/aima/hal/tof/back/depth_image", None, "/aima/hal/tof/back/point_cloud", True),
+    "tof_left": Source("/aima/hal/tof/left/depth_image", "/aima/hal/tof/left/camera_info", "/aima/hal/tof/left/point_cloud", True),
+    "tof_right": Source("/aima/hal/tof/right/depth_image", "/aima/hal/tof/right/camera_info", "/aima/hal/tof/right/point_cloud", True),
+    "tof_back": Source("/aima/hal/tof/back/depth_image", "/aima/hal/tof/back/camera_info", "/aima/hal/tof/back/point_cloud", True),
 }
 IMAGE_TYPE = "sensor_msgs/msg/Image"
 INFO_TYPE = "sensor_msgs/msg/CameraInfo"
@@ -170,15 +170,17 @@ class D2Camera(Camera, EasyResource):
         try:
             info = await self._info()
             width, height = await self._image_size()
-            # The camera info describes a 2560x1440 image and the images are 1920x1080. Both are
-            # 16:9, so we take the image to be the whole view made smaller, and scale to what we serve.
-            sx = width / float(info.width) / self.downscale
-            sy = height / float(info.height) / self.downscale
+            # The front camera's info describes a 2560x1440 image and its images are 1920x1080: the
+            # whole view made smaller, as the robot's factory calibration confirms (its 1920x1080
+            # intrinsics are the camera info's times 0.75). Depth images are served at full size.
+            downscale = 1 if self.source.depth else self.downscale
+            sx = width / float(info.width) / downscale
+            sy = height / float(info.height) / downscale
             k = list(info.k)
             props.intrinsic_parameters.CopyFrom(
                 IntrinsicParameters(
-                    width_px=width // self.downscale,
-                    height_px=height // self.downscale,
+                    width_px=width // downscale,
+                    height_px=height // downscale,
                     focal_x_px=k[0] * sx,
                     focal_y_px=k[4] * sy,
                     center_x_px=k[2] * sx,

@@ -26,9 +26,10 @@ A Viam `camera` for one of the D2 Max's cameras.
 
 ## Properties
 
-`get_properties` gives the front camera's intrinsics and distortion, scaled to the image it serves. The
-robot's camera info describes a 2560x1440 image while the images are 1920x1080; the model takes the
-image to be the same view made smaller. The time-of-flight cameras have no intrinsics.
+`get_properties` gives each camera's intrinsics and distortion, scaled to the image it serves. The
+front camera's info describes a 2560x1440 image while its images are 1920x1080: the same view made
+smaller, so the intrinsics are scaled by 0.75 and then by `downscale`. Depth images are served at
+their full 240x156, whatever `downscale` is.
 
 ## Frame
 

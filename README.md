@@ -225,7 +225,8 @@ default) and `edu` for "X2 EDU".
 
 # AgiBot D2 Max
 
-The D2 Max models use the ROS 2 interfaces of AgiBot's AimDK for the D2 Max.
+The D2 Max models use the ROS 2 interfaces of AgiBot's AimDK for the D2 Max. The robot is a quadruped
+whose feet are driven wheels: they are the `foot` joints.
 
 ## Models
 
@@ -274,26 +275,34 @@ Two things matter when it walks:
 - **Control.** AgiBot documents no priority between its remote and a program like this one, so keep the
   remote in hand.
 
-## Example configuration
+## Example fragment
 
-```json
-{
-  "network": {"bind_address": "0.0.0.0:8090"},
-  "components": [
-    {"name": "d2", "api": "rdk:component:generic", "model": "viam:agibot:d2", "attributes": {}},
-    {"name": "base", "api": "rdk:component:base", "model": "viam:agibot:d2-base", "attributes": {}},
-    {"name": "imu", "api": "rdk:component:movement_sensor", "model": "viam:agibot:d2-movementsensor", "attributes": {}},
-    {"name": "odometry", "api": "rdk:component:movement_sensor", "model": "viam:agibot:d2-odometry", "attributes": {}},
-    {"name": "lidar", "api": "rdk:component:camera", "model": "viam:agibot:d2-lidar", "attributes": {}},
-    {"name": "camera-front", "api": "rdk:component:camera", "model": "viam:agibot:d2-camera", "attributes": {"camera": "front"}},
-    {"name": "tof-left", "api": "rdk:component:camera", "model": "viam:agibot:d2-camera", "attributes": {"camera": "tof_left"}},
-    {"name": "power", "api": "rdk:component:power_sensor", "model": "viam:agibot:d2-power", "attributes": {}}
-  ]
-}
+[`d2_fragment_example.json`](d2_fragment_example.json) configures every D2 Max Standard model:
+
+```
+world
+└── base            the robot's body (base_link: x forward, y left, z up, midway between the hips)
+    ├── lidar           front lidar
+    ├── camera-front    front color camera
+    ├── tof-left        time-of-flight depth cameras, each looking out and about 30° down
+    ├── tof-right
+    ├── tof-back
+    ├── imu             the torso IMU reports in the body frame
+    └── odometry
 ```
 
-There are no frames in it: AgiBot's developer kit has no URDF and no mounting positions for the sensors.
-The robot publishes its transforms on `/tf`, which is where they can be read from.
+The sensor frames are one robot's factory calibration, which each D2 keeps in
+`/agibot/data/calibration_results/<serial number>/`. Robots differ by a few millimeters and fractions of
+a degree, so replace the values with your own robot's where that matters. Each calibration file holds a
+4x4 transform from the sensor to `base_link`. Do not take the mounts from `/tf_static`: the docking
+program publishes those, and they put the camera and the lidar about 140 mm lower than the calibration.
+
+The base's box is an approximate outline of the standing robot, worked out from the leg lengths and
+where the sensors sit: 900 mm long, 600 mm wide, from the wheels' contact with the floor to the top of
+the body. AgiBot publishes no dimensions, so measure the robot before relying on it to avoid obstacles.
+`width_m` is the distance between the left and right wheels.
+
+On the flagship, add a second `d2-lidar` with `"lidar": "rear"` and its own frame.
 
 # Development
 

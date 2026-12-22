@@ -27,6 +27,6 @@ be in a gait such as `flat_locomotion` (or set `auto_mode`).
 | `max_lateral_m_per_sec`    | float | Optional  | Sideways speed cap (default `0.4`). |
 | `max_angular_degs_per_sec` | float | Optional  | Turning speed cap (default `57.3`, 1 rad/s). |
 | `auto_mode`                | bool  | Optional  | Switch to `flat_locomotion` instead of failing, and wait for the switch to finish (default `false`). The robot may refuse the switch from some modes. |
-| `width_m`                  | float | Optional  | The robot's width, which `get_properties` reports (default `0`, unknown: AgiBot's developer kit gives no dimensions). |
+| `width_m`                  | float | Optional  | The robot's width, which `get_properties` reports (default `0`, unknown). The wheels of a D2 Max are about 0.54 m apart, left to right. |
 
 Mode switching and status are on the [`d2`](viam_agibot_d2.md) component.

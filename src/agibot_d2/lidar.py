@@ -1,4 +1,4 @@
-"""Lidar model for the D2 Max's RoboSense Airy lidars. Serves ``/aima/hal/lidar/<lidar>/point_cloud`` as PCD."""
+"""Lidar model for the D2 Max's RoboSense Airy lidars. Serves their ``sensor_msgs/PointCloud2`` topics as PCD."""
 
 import asyncio
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -15,13 +15,17 @@ from viam.utils import ValueTypes, struct_to_dict
 from agibot_g2.lidar import lidar_images, to_pcd
 from agibot_x2 import ros
 
-# The D2 Max Standard has the front lidar. The flagship has a rear one too.
-LIDARS = ("front", "rear")
+# The D2 Max Standard has the front lidar. The flagship has a rear one too, on its second computer:
+# the robot's terrain mapping is configured to read it from the topic here.
+LIDARS = {
+    "front": "/aima/hal/lidar/front/point_cloud",
+    "rear": "/orin/hal/lidar/rear/point_cloud",
+}
 TYPE = "sensor_msgs/msg/PointCloud2"
 
 
 def topic(lidar: str) -> str:
-    return f"/aima/hal/lidar/{lidar}/point_cloud"
+    return LIDARS[lidar]
 
 
 class D2Lidar(Camera, EasyResource):
