@@ -1,8 +1,10 @@
 """Kinematics of the D2 Max's legs, so the frame system can place them.
 
-Where the joints are and which way they turn is the robot's own description's: the URDF its state
-estimator loads. The shapes are not. That description draws each link with a mesh the robot does
-not carry, so every link here is a box of estimated size.
+Where the joints are is the robot's own odometry's: the leg dimensions it uses for the hardware
+revision its software calls T3.2, which its motion controller is also set up for. The robot carries
+two URDFs as well, for the revisions T1.1 and T2.2, and neither is this robot: T1.1's legs are 31 mm
+longer and its wheels 104 mm further apart. The shapes are estimates, since the robot carries no
+meshes: every link here is a box.
 
 A leg's chain starts at ``base_link``, the middle of the body with +X forward, +Y left and +Z up.
 """
@@ -14,24 +16,27 @@ from agibot_g2.kinematics import Chain
 # Config name -> the prefix of the robot's joint names.
 LEGS: Dict[str, str] = {"front_left": "fl", "front_right": "fr", "rear_left": "rl", "rear_right": "rr"}
 
-HIP_X_M = 0.333  # hip axis, ahead of (or behind) the middle of the body
-HIP_Y_M = 0.110  # and out to the side
-THIGH_X_M = 0.060  # thigh axis from the hip's, further from the middle
-THIGH_Y_M = 0.078  # and further out
-THIGH_M = 0.296  # thigh axis down to the knee's
-KNEE_Y_M = 0.00099825
-CALF_M = 0.300  # knee axis down to the wheel's
-WHEEL_Y_M = 0.079502  # the wheel sits outside the calf
+# Nominal values: the robot's table differs from leg to leg by up to 0.2 mm.
+HIP_X_M = 0.282  # hip axis, ahead of (or behind) the middle of the body
+HIP_Y_M = 0.080  # and out to the side
+THIGH_X_M = 0.0585  # thigh axis from the hip's, further from the middle
+THIGH_Y_M = 0.042  # and further out
+THIGH_M = 0.275  # thigh axis down to the knee's
+KNEE_Y_M = 0.045  # the calf sits outside the thigh
+CALF_M = 0.290  # knee axis down to the wheel's
+WHEEL_Y_M = 0.0495  # the wheel sits outside the calf
 
-# The description's limits are 0.5236, 2.4435 and 2.6005 rad. A sitting robot reports its knees at
-# 2.77 and its hips at 0.528, and the frame system refuses a joint outside its limits, so these are
-# wider. Nothing here moves a leg, so they bound nothing else.
+# The motion controller's limits are 0.5236, 2.4435 and 2.7629 rad. A sitting robot reports its knees
+# at 2.777 and its hips at 0.530, and the frame system refuses a joint outside its limits, so these
+# are wider. Nothing here moves a leg, so they bound nothing else.
 LIMITS_RAD: Dict[str, float] = {"hip": 0.79, "thigh": 2.62, "knee": 3.0}
 PARTS: Tuple[str, ...] = ("hip", "thigh", "knee")
 
-# Estimated shapes, in meters. The wheel's radius is the one that puts a sitting robot's wheels on
-# the floor: its odometry then has the body 0.118 above it, and the wheels' axles 0.013 below the body.
-WHEEL_RADIUS_M = 0.105
+# The wheel's radius is the one the robot's odometry is configured with. It agrees with the leg
+# dimensions: a sitting robot's axles are 0.018 below the middle of its body, and its odometry has
+# the body 0.118 above the floor.
+WHEEL_RADIUS_M = 0.100
+# Estimated shapes, in meters.
 WHEEL_WIDTH_M = 0.06
 HIP_BOX_M = (0.12, 0.08, 0.12)
 THIGH_BOX_M = (0.07, 0.05, THIGH_M)
@@ -89,7 +94,7 @@ def leg_urdf(leg: str) -> bytes:
     left = 1.0 if p[1] == "l" else -1.0
     lines = ['<?xml version="1.0"?>', f'<robot name="d2_{leg}_leg">', '  <link name="base_link" />']
     lines += _link(f"{p}_hip_link", HIP_BOX_M, (fore * THIGH_X_M, left * THIGH_Y_M / 2, 0.0))
-    lines += _link(f"{p}_thigh_link", THIGH_BOX_M, (0.0, 0.0, -THIGH_M / 2))
+    lines += _link(f"{p}_thigh_link", THIGH_BOX_M, (0.0, left * KNEE_Y_M / 2, -THIGH_M / 2))
     lines += _link(f"{p}_calf_link", CALF_BOX_M, (0.0, 0.0, -CALF_M / 2))
     lines += _link(f"{p}_foot", (2 * WHEEL_RADIUS_M, WHEEL_WIDTH_M, 2 * WHEEL_RADIUS_M), (0.0, 0.0, 0.0))
     lines += _joint(f"{p}_hip_joint", "base_link", f"{p}_hip_link", (fore * HIP_X_M, left * HIP_Y_M, 0.0), "1 0 0", LIMITS_RAD["hip"])

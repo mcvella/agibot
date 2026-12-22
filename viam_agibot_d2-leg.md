@@ -34,12 +34,28 @@ the same from any angle; read it with the `joint_states` command.
 ## Kinematics and frame
 
 `get_kinematics` returns a URDF chain from `base_link`, the middle of the robot's body, to the wheel's
-axle. The joints' positions and axes are those of the robot's own description. Its limits are not: a
-sitting robot rests with its knees and hips past them, and the frame system refuses a joint outside its
-limits, so the limits here are wider (hip ±45°, thigh ±150°, knee ±172°).
+axle. The joints are where the robot's own odometry has them, for the hardware revision its software
+calls T3.2:
 
-Each link is drawn as a box. The thigh and calf have the description's lengths (296 mm and 300 mm);
-their thickness and the hip's and wheel's sizes are estimates, since the robot carries no meshes.
+| From                 | To                   | Forward (mm) | Outward (mm) | Down (mm) |
+| -------------------- | -------------------- | ------------ | ------------ | --------- |
+| Middle of the body   | Hip axis             | 282          | 80           | 0         |
+| Hip axis             | Thigh axis           | 58.5         | 42           | 0         |
+| Thigh axis           | Knee axis            | 0            | 45           | 275       |
+| Knee axis            | Wheel axle           | 0            | 49.5         | 290       |
+
+"Forward" is toward the front for the front legs and toward the rear for the rear legs. With the legs
+straight down, the axles are 681 mm apart front to rear, 433 mm apart left to right, and 565 mm below
+the middle of the body. The wheels' radius is 100 mm.
+
+The robot also carries URDFs for two other revisions (T1.1 and T2.2). They are not this robot: T1.1's
+legs are 31 mm longer and its wheels 104 mm further apart.
+
+The joint limits are wider than the robot's own (hip ±45°, thigh ±150°, knee ±172°): a sitting robot
+rests with its knees and hips just past its limits, and the frame system refuses a joint outside them.
+
+Each link is drawn as a box. The lengths are the ones above; the thickness of the thigh and calf, the
+wheel's width and the hip's size are estimates, since the robot carries no meshes.
 
 The chain is in the robot's own axes, with +X forward. A Viam base has +Y forward, so give every leg
 this frame, as [`d2_fragment_example.json`](d2_fragment_example.json) does:

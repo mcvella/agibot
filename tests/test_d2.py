@@ -583,16 +583,16 @@ async def test_leg_kinematics(d2ros):
         assert [j.get("name") for j in joints if j.get("type") == "revolute"] == one.joint_names
         assert [j.get("name") for j in joints if j.get("type") == "fixed"] == [f"{prefix}_foot_joint"]
         assert len(root.findall("link/collision/geometry/box")) == 4 and root.find("link").get("name") == "base_link"
-        # the frame system refuses a joint outside its limits, and a sitting robot is past the description's
+        # the frame system refuses a joint outside its limits, and a sitting robot is past the robot's own
         for joint, angle in zip(joints, SITTING[name]):
             assert float(joint.find("limit").get("lower")) < angle < float(joint.find("limit").get("upper"))
         # straight down, the wheel's axle is under the thigh's, the two links' lengths below the body
         fore, left = (1 if prefix[0] == "f" else -1), (1 if prefix[1] == "l" else -1)
         down = one.chain.forward((0, 0, 0))
-        assert (down[0][3], down[1][3], down[2][3]) == pytest.approx((fore * 0.393, left * 0.2685, -0.596), abs=1e-4)
+        assert (down[0][3], down[1][3], down[2][3]) == pytest.approx((fore * 0.3405, left * 0.2165, -0.565), abs=1e-4)
         ends[name] = await one.get_end_position()
     # sitting, the legs are folded and splayed: the wheels rest beside the body, the same for all four
     for name, prefix in kinematics.LEGS.items():
         fore, left = (1 if prefix[0] == "f" else -1), (1 if prefix[1] == "l" else -1)
         end = ends[name]
-        assert (end.x * fore, end.y * left, end.z) == pytest.approx((413, 301, -13), abs=3), name
+        assert (end.x * fore, end.y * left, end.z) == pytest.approx((371, 249, -18), abs=3), name
