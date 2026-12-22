@@ -211,6 +211,12 @@
       "short_description": "D2 Max front color camera or a time-of-flight depth camera"
     },
     {
+      "api": "rdk:component:arm",
+      "model": "viam:agibot:d2-leg",
+      "markdown_link": "viam_agibot_d2-leg.md",
+      "short_description": "D2 Max leg joint state and kinematics"
+    },
+    {
       "api": "rdk:component:camera",
       "model": "viam:agibot:d2-lidar",
       "markdown_link": "viam_agibot_d2-lidar.md",

@@ -6,6 +6,7 @@ from viam.module.module import Module
 from agibot_d2.base import D2Base  # noqa: F401
 from agibot_d2.camera import D2Camera  # noqa: F401
 from agibot_d2.d2 import D2  # noqa: F401
+from agibot_d2.leg import D2Leg  # noqa: F401
 from agibot_d2.lidar import D2Lidar  # noqa: F401
 from agibot_d2.movement_sensor import D2MovementSensor  # noqa: F401
 from agibot_d2.odometry import D2Odometry  # noqa: F401

@@ -233,6 +233,7 @@ whose feet are driven wheels: they are the `foot` joints.
 - [`viam:agibot:d2`](viam_agibot_d2.md) - Generic component: status, motion modes, docking, lights, joint states
 - [`viam:agibot:d2-base`](viam_agibot_d2-base.md) - Walking through locomotion velocity commands
 - [`viam:agibot:d2-camera`](viam_agibot_d2-camera.md) - Front color camera, or the left, right or rear time-of-flight depth camera
+- [`viam:agibot:d2-leg`](viam_agibot_d2-leg.md) - One leg's joint angles and kinematics, read only, so the 3D scene shows the legs
 - [`viam:agibot:d2-lidar`](viam_agibot_d2-lidar.md) - Front lidar point clouds (and the flagship's rear lidar)
 - [`viam:agibot:d2-movementsensor`](viam_agibot_d2-movementsensor.md) - Torso IMU
 - [`viam:agibot:d2-odometry`](viam_agibot_d2-odometry.md) - Linear and angular velocity from the legs
@@ -282,6 +283,10 @@ Two things matter when it walks:
 ```
 world
 └── base            the robot's body, midway between the hips: +Y forward, +X right, +Z up
+    ├── leg-front-left  the four legs, each drawn at its joints' angles
+    ├── leg-front-right
+    ├── leg-rear-left
+    ├── leg-rear-right
     ├── lidar           front lidar
     ├── camera-front    front color camera
     ├── tof-left        time-of-flight depth cameras, each looking out and about 30° down
@@ -293,8 +298,8 @@ world
 
 A Viam base has +Y forward. The robot's own `base_link` has +X forward and +Y to the left, so every frame
 under `base` is the robot's mount turned 90° about Z: a point at (x, y, z) in `base_link` is at
-(-y, x, z) under `base`. The IMU and the odometry report in `base_link`'s axes, and their frames carry
-the same turn.
+(-y, x, z) under `base`. The legs' kinematics, the IMU and the odometry are in `base_link`'s axes, and
+their frames carry the same turn.
 
 The sensor frames are one robot's factory calibration, which each D2 keeps in
 `/agibot/data/calibration_results/<serial number>/`. Robots differ by a few millimeters and fractions of
@@ -302,10 +307,11 @@ a degree, so replace the values with your own robot's where that matters. Each c
 4x4 transform from the sensor to `base_link`, to be turned as above. Do not take the mounts from `/tf_static`: the docking
 program publishes those, and they put the camera and the lidar about 140 mm lower than the calibration.
 
-The base's box is an approximate outline of the standing robot, worked out from the leg lengths and
-where the sensors sit: 900 mm long, 600 mm wide, from the wheels' contact with the floor to the top of
-the body. AgiBot publishes no dimensions, so measure the robot before relying on it to avoid obstacles.
-`width_m` is the distance between the left and right wheels.
+The base's box is the robot's trunk, and each leg is drawn as boxes for its hip, thigh, calf and wheel.
+The legs' joints are where the robot's own description puts them. The sizes of the boxes are estimates,
+from where the sensors sit and how the robot rests when it sits: AgiBot publishes no dimensions and the
+robot carries no meshes, so measure the robot before relying on them to avoid obstacles. `width_m` is
+the distance between the left and right wheels.
 
 On the flagship, add a second `d2-lidar` with `"lidar": "rear"` and its own frame.
 

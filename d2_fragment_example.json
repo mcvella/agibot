@@ -17,13 +17,93 @@
         "parent": "world",
         "geometry": {
           "type": "box",
-          "x": 600,
-          "y": 900,
-          "z": 575,
+          "x": 240,
+          "y": 800,
+          "z": 220,
           "translation": {
             "x": 0,
             "y": 0,
-            "z": -162
+            "z": 10
+          }
+        }
+      }
+    },
+    {
+      "name": "leg-front-left",
+      "api": "rdk:component:arm",
+      "model": "viam:agibot:d2-leg",
+      "attributes": {
+        "leg": "front_left"
+      },
+      "frame": {
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        }
+      }
+    },
+    {
+      "name": "leg-front-right",
+      "api": "rdk:component:arm",
+      "model": "viam:agibot:d2-leg",
+      "attributes": {
+        "leg": "front_right"
+      },
+      "frame": {
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        }
+      }
+    },
+    {
+      "name": "leg-rear-left",
+      "api": "rdk:component:arm",
+      "model": "viam:agibot:d2-leg",
+      "attributes": {
+        "leg": "rear_left"
+      },
+      "frame": {
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
+          }
+        }
+      }
+    },
+    {
+      "name": "leg-rear-right",
+      "api": "rdk:component:arm",
+      "model": "viam:agibot:d2-leg",
+      "attributes": {
+        "leg": "rear_right"
+      },
+      "frame": {
+        "parent": "base",
+        "orientation": {
+          "type": "ov_degrees",
+          "value": {
+            "x": 0,
+            "y": 0,
+            "z": 1,
+            "th": 90
           }
         }
       }

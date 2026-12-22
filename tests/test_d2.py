@@ -4,17 +4,19 @@ import json
 import math
 import os
 import struct
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
 from fake_ros import Bag
 from PIL import Image
+from viam.components.arm import KinematicsFileFormat
 from viam.components.base import Vector3
 from viam.media.video import CameraMimeType
 from viam.proto.app.robot import ComponentConfig
 from viam.utils import dict_to_struct
 
-from agibot_d2 import aimdk, base, camera, d2, lidar, movement_sensor, odometry, power_sensor
+from agibot_d2 import aimdk, base, camera, d2, kinematics, leg, lidar, movement_sensor, odometry, power_sensor
 from agibot_g2.kinematics import matrix_to_quat, quat_to_ov
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -472,6 +474,7 @@ def test_fragment_example():
             d2.D2,
             base.D2Base,
             camera.D2Camera,
+            leg.D2Leg,
             lidar.D2Lidar,
             movement_sensor.D2MovementSensor,
             odometry.D2Odometry,
@@ -500,8 +503,10 @@ def test_fragment_example():
     optical = TO_VIAM_BASE @ np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
     assert quat_to_ov(matrix_to_quat(optical.tolist())) == pytest.approx((0, 1, 0, -90), abs=1e-6)
     assert looks("lidar")[0] == pytest.approx((0, 1, 0), abs=0.02)
-    # the IMU and the odometry report in the robot's axes: +X forward, which is the base's +Y
-    for name in ("imu", "odometry"):
+    # the legs, the IMU and the odometry are in the robot's axes: +X forward, which is the base's +Y
+    legs = {c["attributes"]["leg"]: name for name, c in comps.items() if c["model"].endswith("d2-leg")}
+    assert set(legs) == set(kinematics.LEGS)
+    for name in ("imu", "odometry", *legs.values()):
         assert comps[name]["frame"] == {
             "parent": "base",
             "orientation": {"type": "ov_degrees", "value": {"x": 0, "y": 0, "z": 1, "th": 90}},
@@ -519,3 +524,75 @@ def test_fragment_example():
         t = comps[name]["frame"]["translation"]
         assert t["x"] * x + t["y"] * y > 100, name
     assert comps["camera-front"]["frame"]["translation"]["y"] > comps["lidar"]["frame"]["translation"]["y"] > 300
+
+
+# What a D2 Max reports sitting: hip, thigh and knee in radians.
+SITTING = {
+    "front_left": (0.528, 1.2276, -2.7706),
+    "front_right": (-0.528, 1.2438, -2.7766),
+    "rear_left": (0.5251, -1.2432, 2.7706),
+    "rear_right": (-0.5303, -1.2413, 2.7739),
+}
+
+
+def _joint(name, position):
+    return Bag(name=name, position=position, velocity=0.0, effort=0.0, coil_temp=30.0, motor_temp=33.0, motor_vol=59.0)
+
+
+def _sitting(d2ros):
+    positions = {}
+    for name, angles in SITTING.items():
+        positions.update(zip(kinematics.joint_names(name), angles))
+        positions[kinematics.wheel_joint(name)] = 12.5  # the wheels have turned a couple of times
+    d2ros.messages[aimdk.JOINT_STATE_TOPIC] = Bag(joints=[_joint(n, positions[n]) for n in aimdk.JOINTS])
+
+
+async def test_leg_reports_and_refuses(d2ros):
+    _sitting(d2ros)
+    fl = make(leg.D2Leg, leg="front_left")
+    assert fl.joint_names == ["fl_hip_joint", "fl_thigh_joint", "fl_knee_joint"]
+    assert (await fl.get_joint_positions()).values == pytest.approx([math.degrees(a) for a in SITTING["front_left"]])
+    states = await fl.do_command({"command": "joint_states"})
+    assert list(states) == [*fl.joint_names, "fl_foot_joint"] and states["fl_foot_joint"]["position"] == 12.5
+    assert await fl.do_command({"command": "joint_names"}) == {"joint_names": fl.joint_names, "wheel": "fl_foot_joint"}
+    assert not await fl.is_moving() and not await fl.get_manual_mode()
+    await fl.stop()
+    for move in (fl.move_to_joint_positions, fl.move_through_joint_positions, fl.move_to_position, fl.set_manual_mode):
+        with pytest.raises(PermissionError, match="only reports"):
+            await move(None)
+    assert d2ros.published == []
+    with pytest.raises(ValueError, match="leg must be one of"):
+        make(leg.D2Leg)
+    with pytest.raises(ValueError, match="leg must be one of"):
+        make(leg.D2Leg, leg="fl")
+    del d2ros.messages[aimdk.JOINT_STATE_TOPIC].joints[0]
+    with pytest.raises(RuntimeError, match="did not report joints"):
+        await fl.get_joint_positions()
+
+
+async def test_leg_kinematics(d2ros):
+    _sitting(d2ros)
+    ends = {}
+    for name, prefix in kinematics.LEGS.items():
+        one = make(leg.D2Leg, leg=name)
+        fmt, urdf = await one.get_kinematics()
+        assert fmt == KinematicsFileFormat.KINEMATICS_FILE_FORMAT_URDF
+        root = ET.fromstring(urdf)
+        joints = root.findall("joint")
+        # the wheel is fixed to the calf, so the chain has three joints and four drawn links
+        assert [j.get("name") for j in joints if j.get("type") == "revolute"] == one.joint_names
+        assert [j.get("name") for j in joints if j.get("type") == "fixed"] == [f"{prefix}_foot_joint"]
+        assert len(root.findall("link/collision/geometry/box")) == 4 and root.find("link").get("name") == "base_link"
+        # the frame system refuses a joint outside its limits, and a sitting robot is past the description's
+        for joint, angle in zip(joints, SITTING[name]):
+            assert float(joint.find("limit").get("lower")) < angle < float(joint.find("limit").get("upper"))
+        # straight down, the wheel's axle is under the thigh's, the two links' lengths below the body
+        fore, left = (1 if prefix[0] == "f" else -1), (1 if prefix[1] == "l" else -1)
+        down = one.chain.forward((0, 0, 0))
+        assert (down[0][3], down[1][3], down[2][3]) == pytest.approx((fore * 0.393, left * 0.2685, -0.596), abs=1e-4)
+        ends[name] = await one.get_end_position()
+    # sitting, the legs are folded and splayed: the wheels rest beside the body, the same for all four
+    for name, prefix in kinematics.LEGS.items():
+        fore, left = (1 if prefix[0] == "f" else -1), (1 if prefix[1] == "l" else -1)
+        end = ends[name]
+        assert (end.x * fore, end.y * left, end.z) == pytest.approx((413, 301, -13), abs=3), name

@@ -25,6 +25,7 @@ from viam.utils import dict_to_struct
 from agibot_d2 import base as d2_base
 from agibot_d2 import camera as d2_camera
 from agibot_d2 import d2
+from agibot_d2 import leg as d2_leg
 from agibot_d2 import lidar as d2_lidar
 from agibot_d2 import movement_sensor as d2_movement_sensor
 from agibot_d2 import odometry as d2_odometry
@@ -79,6 +80,7 @@ ALL = [
     d2.D2,
     d2_base.D2Base,
     d2_camera.D2Camera,
+    d2_leg.D2Leg,
     d2_lidar.D2Lidar,
     d2_movement_sensor.D2MovementSensor,
     d2_odometry.D2Odometry,
