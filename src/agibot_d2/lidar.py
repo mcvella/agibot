@@ -14,7 +14,7 @@ from viam.resource.base import ResourceBase
 from viam.resource.easy_resource import EasyResource
 from viam.utils import ValueTypes, struct_to_dict
 
-from agibot_g2.lidar import lidar_images, to_pcd
+from agibot_g2.lidar import lidar_images, parse_crop, to_pcd
 from agibot_x2 import ros
 
 # The D2 Max Standard has the front lidar. The flagship has a rear one too, on its second computer:
@@ -71,7 +71,9 @@ class D2Lidar(Camera, EasyResource):
     async def get_point_cloud(
         self, *, extra: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None, **kwargs
     ) -> Tuple[bytes, str]:
-        return await asyncio.to_thread(to_pcd, await self._latest()), CameraMimeType.PCD
+        # a caller that uses part of the cloud says which (extra.crop), so the rest never crosses gRPC
+        crop = parse_crop(extra)
+        return await asyncio.to_thread(to_pcd, await self._latest(), crop), CameraMimeType.PCD
 
     async def get_images(
         self,

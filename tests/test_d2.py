@@ -310,6 +310,15 @@ async def test_lidar(d2ros):
     pcd, mime = await front.get_point_cloud()
     assert mime == CameraMimeType.PCD and b"POINTS 1" in pcd and b"FIELDS x y z intensity" in pcd
     assert (await front.do_command({"command": "info"}))["frame_id"] == "rslidar_front"
+    # a caller that maps the floor plan asks for a height band, judged where it has the lidar mounted
+    d2ros.messages[lidar.topic("front")] = _cloud([(1.0, 0.0, 0.0, 1.0), (1.0, 0.0, 3.0, 1.0), (1.0, 0.0, -0.5, 1.0)])
+    band = {"crop": {"z_min": 0.15, "z_max": 1.8, "mount": {"z": 0.3}}}
+    pcd, _ = await front.get_point_cloud(extra=band)
+    assert b"POINTS 1" in pcd and struct.unpack("<3f", pcd[-16:-4]) == (1.0, 0.0, 0.0)
+    assert b"POINTS 3" in (await front.get_point_cloud())[0]
+    with pytest.raises(ValueError, match="z_min"):
+        await front.get_point_cloud(extra={"crop": {"z_min": 2, "z_max": 1}})
+    d2ros.messages[lidar.topic("front")] = _cloud([(1.0, 2.0, 3.0, 9.0), (float("nan"), 0, 0, 0)])
     images, _ = await front.get_images()
     assert [i.name for i in images] == ["front-top", "front-panorama"]
     # The images are drawn in the robot's axes (+X forward), which the calibrated mount in the
