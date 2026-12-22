@@ -308,6 +308,8 @@ a degree, so replace the values with your own robot's where that matters. Each c
 program publishes those, and they put the camera and the lidar about 140 mm lower than the calibration.
 
 The base's box is the robot's trunk, and each leg is drawn as boxes for its hip, thigh, calf and wheel.
+Each camera's frame has a small box and the lidar's a small sphere, so that the 3D scene draws them: a
+frame with no shape is not drawn. Their sizes are estimates too.
 The legs' joints are where the robot's own odometry has them, so the lengths of the legs and the
 positions of the wheels are the robot's (see [`d2-leg`](viam_agibot_d2-leg.md)). The trunk's box and
 the thickness of the legs' boxes are estimates, from where the sensors sit: AgiBot publishes no
