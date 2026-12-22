@@ -2,6 +2,19 @@
 
 The robot publishes it on ``/fk_odometry``, in the frame ``odom`` with ``base_link`` as the child.
 AgiBot's AimDK does not document the topic.
+
+Linear velocity uses Viam's convention, as ``Base.set_velocity`` does: y forward, x right. That is
+what ``g2-movementsensor`` reports and what a service that reads a movement sensor beside a Viam base
+expects, so nav-stack's SLAM needs no setting for it. The orientation and the angular velocity are
+``base_link``'s (+X forward), which is why the example gives this sensor a frame turned 90 degrees
+under the base.
+
+The message's linear velocity is in ``odom``, not in ``base_link`` as a ``nav_msgs/Odometry`` should
+have it, as the X2's leg odometry is. Measured on a D2 Max driven at headings of 44, 80 and -84
+degrees: the change of the pose's position agreed with the velocity as sent to 0.04 m/s, and with it
+taken as ``base_link``'s to 0.8 m/s. Facing 80 degrees left of where ``odom`` began and driving
+forward at 0.72 m/s, the robot sent (0.13, 0.72). It is turned into the robot's own axes by the same
+message's orientation first.
 """
 
 import math
@@ -17,6 +30,7 @@ from viam.utils import SensorReading, ValueTypes
 
 from agibot_g2.kinematics import quat_to_ov
 from agibot_x2 import ros
+from agibot_x2.odometry import body_velocity
 
 TOPIC = "/fk_odometry"
 TYPE = "nav_msgs/msg/Odometry"
@@ -29,8 +43,10 @@ def _orientation(msg: Any) -> Orientation:
 
 
 def _linear(msg: Any) -> Vector3:
-    v = msg.twist.twist.linear
-    return Vector3(x=float(v.x), y=float(v.y), z=float(v.z))
+    """The body's velocity in Viam's convention: y forward, x right, z up."""
+    # the robot sends it in odom; in base_link it is forward, left, up
+    forward, left, up = body_velocity(msg)
+    return Vector3(x=-left, y=forward, z=up)
 
 
 def _angular(msg: Any) -> Vector3:

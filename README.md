@@ -292,14 +292,15 @@ world
     ├── tof-left        time-of-flight depth cameras, each looking out and about 30° down
     ├── tof-right
     ├── tof-back
-    ├── imu             the torso IMU and the odometry report in the robot's own axes (+X forward)
+    ├── imu             the torso IMU and the odometry's orientation are in the robot's own axes (+X forward)
     └── odometry
 ```
 
 A Viam base has +Y forward. The robot's own `base_link` has +X forward and +Y to the left, so every frame
 under `base` is the robot's mount turned 90° about Z: a point at (x, y, z) in `base_link` is at
-(-y, x, z) under `base`. The legs' kinematics, the IMU and the odometry are in `base_link`'s axes, and
-their frames carry the same turn.
+(-y, x, z) under `base`. The legs' kinematics, the IMU and the odometry's orientation are in `base_link`'s
+axes, and their frames carry the same turn. The odometry's linear velocity is the exception: it is on
+the base's axes, +Y forward and +X right, as the base's `SetVelocity` takes it.
 
 The sensor frames are one robot's factory calibration, which each D2 keeps in
 `/agibot/data/calibration_results/<serial number>/`. Robots differ by a few millimeters and fractions of

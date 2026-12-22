@@ -277,13 +277,71 @@ async def test_odometry(d2ros):
         twist=Bag(twist=Bag(linear=Bag(x=0.4, y=-0.1, z=0.0), angular=Bag(x=0.0, y=0.0, z=0.5))),
     )
     s = make(odometry.D2Odometry)
+    # the robot sends the velocity in odom; facing backward there, (0.4, -0.1) is 0.4 backward and 0.1 left,
+    # and Viam has y forward and x right
     v = await s.get_linear_velocity()
-    assert (v.x, v.y) == pytest.approx((0.4, -0.1))
+    assert (v.x, v.y, v.z) == pytest.approx((-0.1, -0.4, 0.0))
     assert (await s.get_angular_velocity()).z == pytest.approx(math.degrees(0.5))
     assert abs((await s.get_orientation()).theta) == pytest.approx(180.0)
     assert set(await s.get_readings()) == {"linear_velocity", "angular_velocity", "orientation"}
-    pose = (await s.do_command({"command": "odometry"}))["odometry"]["pose"]["pose"]["position"]
+    raw = (await s.do_command({"command": "odometry"}))["odometry"]
+    pose = raw["pose"]["pose"]["position"]
     assert (pose["x"], pose["y"], pose["z"]) == (1.0, 2.0, 0.3)
+    # the raw message is passed on as sent
+    assert (raw["twist"]["twist"]["linear"]["x"], raw["twist"]["twist"]["linear"]["y"]) == (0.4, -0.1)
+
+
+def _odometry_at(yaw_deg, linear, pitch_deg=0.0, orientation=None):
+    """A message from a robot turned ``yaw_deg`` in odom, then pitched nose-down by ``pitch_deg``."""
+    hy, hp = math.radians(yaw_deg) / 2, math.radians(pitch_deg) / 2
+    # a turn about Z, then one about the turned Y
+    q = Bag(w=math.cos(hy) * math.cos(hp), x=-math.sin(hy) * math.sin(hp), y=math.cos(hy) * math.sin(hp), z=math.sin(hy) * math.cos(hp))
+    return Bag(
+        header=Bag(frame_id="odom"),
+        child_frame_id="base_link",
+        pose=Bag(pose=Bag(position=Bag(x=0.0, y=0.0, z=0.5), orientation=orientation or q)),
+        twist=Bag(twist=Bag(linear=Bag(x=linear[0], y=linear[1], z=linear[2]), angular=Bag(x=0.0, y=0.0, z=0.0))),
+    )
+
+
+async def test_odometry_velocity_is_forward_on_y_whichever_way_the_robot_faces(d2ros):
+    s = make(odometry.D2Odometry)
+    # what a D2 Max sent while driving forward at 0.72 m/s, facing 79.6 degrees left of where odom began
+    d2ros.messages[odometry.TOPIC] = _odometry_at(79.6, (0.13, 0.72, 0.0))
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y) == pytest.approx((0.0, 0.73), abs=0.01)
+    # and while backing up at 0.94 m/s, facing 83.6 degrees right
+    d2ros.messages[odometry.TOPIC] = _odometry_at(-83.6, (-0.10, 0.94, 0.0))
+    v = (await s.get_readings())["linear_velocity"]
+    assert (v.x, v.y) == pytest.approx((0.0, -0.94), abs=0.01)
+    # facing the way odom began: 0.5 forward and 0.2 to the left
+    d2ros.messages[odometry.TOPIC] = _odometry_at(0.0, (0.5, 0.2, 0.0))
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == pytest.approx((-0.2, 0.5, 0.0))
+    # a step to the left is negative x at any heading, as a base's set_velocity has it
+    d2ros.messages[odometry.TOPIC] = _odometry_at(90.0, (-0.3, 0.0, 0.0))
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y) == pytest.approx((-0.3, 0.0), abs=1e-9)
+    # pitched nose-down 10 degrees and moving level: mostly forward, and a little up in the body's axes
+    d2ros.messages[odometry.TOPIC] = _odometry_at(90.0, (0.0, 1.0, 0.0), pitch_deg=10.0)
+    v = await s.get_linear_velocity()
+    assert (v.x, v.y, v.z) == pytest.approx((0.0, math.cos(math.radians(10)), math.sin(math.radians(10))), abs=1e-9)
+
+
+async def test_odometry_velocity_is_on_the_axes_the_base_is_driven_on(d2ros):
+    """What the base is told (mm/s) is what the odometry reads back (m/s), sideways included."""
+    d2ros.set_mode("flat_locomotion")
+    b = make(base.D2Base)
+    await b.set_velocity(Vector3(x=200, y=300, z=0), Vector3(x=0, y=0, z=0))
+    sent = (await published(d2ros))[-1]
+    await b.stop()
+    # a robot doing just that while facing 120 degrees in odom, where it reports its velocity
+    yaw = math.radians(120.0)
+    forward, left = sent.forward_velocity, sent.lateral_velocity
+    in_odom = (forward * math.cos(yaw) - left * math.sin(yaw), forward * math.sin(yaw) + left * math.cos(yaw), 0.0)
+    d2ros.messages[odometry.TOPIC] = _odometry_at(120.0, in_odom)
+    v = await make(odometry.D2Odometry).get_linear_velocity()
+    assert (v.x, v.y) == pytest.approx((0.2, 0.3), abs=1e-9)
 
 
 # --- lidar and cameras ---
