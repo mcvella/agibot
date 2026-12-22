@@ -11,7 +11,7 @@ A Viam `camera` that serves one of the D2 Max's RoboSense Airy lidars (`/aima/ha
 
 | Name            | Type   | Inclusion | Description |
 |-----------------|--------|-----------|-------------|
-| `lidar`         | string | Optional  | `front` (default), or `rear` for the flagship's second lidar. The rear topic is named by the front one's pattern and has not been seen on a robot. |
+| `lidar`         | string | Optional  | `front` (default), or `rear` for the flagship's second lidar. |
 | `timeout_ms`    | float  | Optional  | How long to wait for a point cloud (default `2000`). |
 | `image_size_px` | int    | Optional  | Size of the top-down image in pixels (default `640`); the panorama is as wide and a quarter as tall. |
 | `image_range_m` | float  | Optional  | Meters from the lidar to the edge of the top-down image (default `10`). |

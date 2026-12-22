@@ -225,9 +225,7 @@ default) and `edu` for "X2 EDU".
 
 # AgiBot D2 Max
 
-The D2 Max models are written from AgiBot's AimDK for the D2 Max (v0.1.0) and from the topics and services
-a D2 Max Standard publishes (firmware `test-kt2601-soc0-v0.8-rc10`). **They have not been run on a robot
-yet**: the tests use a simulated one. Walking in particular is untried.
+The D2 Max models use the ROS 2 interfaces of AgiBot's AimDK for the D2 Max.
 
 ## Models
 
@@ -269,17 +267,12 @@ The D2 takes walking commands only in a gait (`flat_locomotion`, `crawl_locomoti
 `auto_mode: true`; switch modes yourself with the `d2` component's `set_mode` command. The robot starts
 in `zero_torque`.
 
-Three things about the D2 are not known yet, and all three matter when it walks:
+Two things matter when it walks:
 
-- **Whether it stops by itself.** AgiBot does not promise that the robot stops when velocity commands
-  stop arriving. The base sends zero velocities when it stops and when it is shut down, but a killed
-  module sends nothing.
-- **Who has control.** AgiBot documents no priority between its remote and a program like this one.
-- **Directions and speeds.** The sign of each direction and the slowest speed the robot acts on come
-  from AgiBot's documents and example program, not from a robot.
-
-Walk it for the first time at low speed, one direction at a time, with room around it and someone at
-the emergency stop.
+- **Stopping.** AgiBot does not promise that the robot stops when velocity commands stop arriving. The
+  base sends zero velocities when it stops and when it is shut down, but a killed module sends nothing.
+- **Control.** AgiBot documents no priority between its remote and a program like this one, so keep the
+  remote in hand.
 
 ## Example configuration
 

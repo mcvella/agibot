@@ -1,7 +1,6 @@
 # Model viam:agibot:d2-camera
 
-A Viam `camera` for one of the D2 Max's cameras. AgiBot's developer kit does not document their topics;
-these are the ones a D2 Max Standard publishes.
+A Viam `camera` for one of the D2 Max's cameras.
 
 | `camera`    | What it is | Images | Point cloud |
 |-------------|------------|--------|-------------|
@@ -29,8 +28,7 @@ these are the ones a D2 Max Standard publishes.
 
 `get_properties` gives the front camera's intrinsics and distortion, scaled to the image it serves. The
 robot's camera info describes a 2560x1440 image while the images are 1920x1080; the model takes the
-image to be the same view made smaller. That has not been checked against a calibration target.
-The time-of-flight cameras publish no camera info that we know of, so they have no intrinsics.
+image to be the same view made smaller. The time-of-flight cameras have no intrinsics.
 
 ## Frame
 

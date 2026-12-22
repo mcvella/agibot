@@ -3,10 +3,6 @@
 Generic component for the whole AgiBot D2 Max quadruped: status, mode switching, docking, lights and raw
 joint states, through the AimDK's ROS 2 interfaces. It has no frame.
 
-Nothing here has been run on a D2 yet. The interfaces come from AgiBot's AimDK for the D2 Max (v0.1.0)
-and from topics and services seen on a D2 Max Standard (firmware `test-kt2601-soc0-v0.8-rc10`); the
-tests run against a simulated robot.
-
 ## Configuration
 
 ```json
@@ -38,7 +34,7 @@ robot answering that a switch succeeded means it accepted the request, and the m
 the command fails and says the result is unknown, and the robot may be switching anyway.
 
 AgiBot does not document which controller the D2 obeys when the remote and this module both send
-commands. Until that is known, keep the remote in hand.
+commands, so keep the remote in hand.
 
 ## DoCommand
 

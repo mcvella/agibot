@@ -15,8 +15,7 @@ from viam.utils import ValueTypes, struct_to_dict
 from agibot_g2.lidar import lidar_images, to_pcd
 from agibot_x2 import ros
 
-# The D2 Max Standard has the front lidar. The flagship has a rear one too; its topic is named by
-# the front one's pattern and has not been seen on a robot.
+# The D2 Max Standard has the front lidar. The flagship has a rear one too.
 LIDARS = ("front", "rear")
 TYPE = "sensor_msgs/msg/PointCloud2"
 

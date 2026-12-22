@@ -29,7 +29,7 @@ from . import aimdk
 LOGGER = getLogger(__name__)
 
 # AgiBot gives no speed limits for the D2. Its example program walks at 0.2 to 1.0 m/s and turns at
-# 0.1 to 1.0 rad/s, and these defaults stay well inside that until a robot has been walked with them.
+# 0.1 to 1.0 rad/s, and these defaults stay well inside that.
 MAX_FORWARD_M_PER_SEC = 0.5
 MAX_LATERAL_M_PER_SEC = 0.4
 MAX_ANGULAR_RAD_PER_SEC = 1.0

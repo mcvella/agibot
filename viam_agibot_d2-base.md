@@ -3,9 +3,6 @@
 A Viam `base` that walks the D2 Max by streaming `/aima/mc/locomotion/velocity` at 50 Hz. The robot has to
 be in a gait such as `flat_locomotion` (or set `auto_mode`).
 
-Walking has not been tried on a D2 yet: check each direction at low speed, with room around the robot
-and someone at the emergency stop.
-
 - `set_velocity` and `set_power` walk until `stop` (or a new command). `linear.y` is forward,
   `linear.x` is to the right, `angular.z` is counterclockwise.
 - `move_straight` and `spin` walk at the given speed for distance / speed seconds, then stop. Walking
